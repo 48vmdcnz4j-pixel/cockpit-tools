@@ -29,6 +29,7 @@ function loadFingerprint(load: (batchId: string, itemId: string) => Promise<Code
 
 const batch = { id: 'batch', fingerprint: [{ prompt: 'p', expectedCount: 300 }] } as CodexPelicanBatch;
 const item = { id: 'item', status: 'completed', finishedAt: 1 } as CodexPelicanItem;
+// 造一份评分结果：rank 为 null 表示参考库里没有所选模型，probability 为 null 表示只够排名、算不出置信度。
 const report = (rank: number | null, probability: number | null = 0.873): CodexPelicanFingerprint => ({
   verdict: probability == null ? 'partial' : 'scored',
   candidates: [{ name: 'gpt-6-sol', family: 'GPT', probability }],
@@ -36,6 +37,7 @@ const report = (rank: number | null, probability: number | null = 0.873): CodexP
   rounds: [{ parsedNumbers: 298, minimumNumbers: 165, accepted: true }],
 });
 
+// 指纹检测的题目由后端随机生成，所以前端只能传轮数；切回普通题目后不能残留轮数，否则后端会误当成指纹检测。
 test('choosing the fingerprint check sends rounds instead of a prompt, and leaving it restores normal tests', async (t) => {
   const store = useCodexPelicanStore;
   const original = store.getState().start;
@@ -58,8 +60,11 @@ test('choosing the fingerprint check sends rounds instead of a prompt, and leavi
   });
   t.after(h.unmount);
   h.render(() => h.exports.PelicanSetup({ mask: (value: string) => value }));
+  // 每次都重新渲染再取节点，保证拿到的是最新状态下的界面。
   const all = () => elements(h.flush());
+  // 按无障碍名称找下拉框；找不到返回 undefined，用来断言“轮数选项已隐藏”。
   const dropdown = (label: string) => all().find((node) => node.props.ariaLabel === label);
+  // 提交表单并等异步的开始流程走完，之后才能检查发出的请求。
   const submit = async () => {
     all().find((node) => node.type === 'form')!.props.onSubmit({ preventDefault() {} });
     await settlePromises();
@@ -80,12 +85,15 @@ test('choosing the fingerprint check sends rounds instead of a prompt, and leavi
   assert.ok(requests[2].prompt.length > 0);
 });
 
+// 指纹检测时 prompt 也是空串，不能因此把“自定义但还没填”的题目认成指纹检测。
 test('an empty custom prompt is never mistaken for the fingerprint check', () => {
   assert.equal(pelicanBenchmark(''), 'custom');
 });
 
+// 只有排第一才显示绿色；参考库没有的模型只能说“无法比对”，说成“不一致”会冤枉中转站。
 test('only a first-place match is shown as passed, and an unknown model is not reported as a mismatch', () => {
   const h = loadFingerprint(async () => report(1));
+  // 渲染结果卡片，取出颜色样式和全部文字，方便断言。
   const view = (value: CodexPelicanFingerprint) => {
     const root = h.exports.PelicanFingerprint({ state: { report: value, error: null, loading: false, retry() {} } }) as Element;
     return { tone: root.props.className as string, text: JSON.stringify(elements(root).map((node) => node.props.children)) };
@@ -101,6 +109,7 @@ test('only a first-place match is shown as passed, and an unknown model is not r
   assert.match(view(report(1, null)).text, /rankOnly/);
 });
 
+// 评分依赖完整回复；重测后旧请求可能晚到，必须丢弃；下载参考数据失败要能原地重试，不重新消耗额度。
 test('scoring waits for the reply, ignores stale responses and can be retried after a failure', async (t) => {
   const calls: ReturnType<typeof deferred<CodexPelicanFingerprint>>[] = [];
   const h = loadFingerprint(() => { const call = deferred<CodexPelicanFingerprint>(); calls.push(call); return call.promise; });
