@@ -60,6 +60,10 @@ quick-xml = "0.40"
 # 为 tauri-plugin-updater 所依赖的 reqwest 0.13 合并 socks 特性，
 # 使 updater 链路在全局代理配置为 socks5:// 时可正常发起请求。
 reqwest_updater_socks = { package = "reqwest", version = "0.13", default-features = false, features = ["socks"] }
+# 测智「模型指纹」的出题和离线评分（Dubias，MIT）；只用它评分，不让它代发模型请求。
+lmfpd = "0.4.0"
+# 为 lmfpd 依赖的 ureq 合并 socks 特性，否则全局代理为 socks5:// 时无法下载参考数据。
+ureq_lmfpd_socks = { package = "ureq", version = "3.5", default-features = false, features = ["socks-proxy"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
 tracing-appender = "0.2"
