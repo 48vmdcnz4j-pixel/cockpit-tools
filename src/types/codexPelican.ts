@@ -44,6 +44,12 @@ export interface CodexPelicanQuotaUsage {
   resetAt?: number;
 }
 
+/** 指纹检测的一轮题目，由后端随机生成。 */
+export interface CodexPelicanChallenge {
+  prompt: string;
+  expectedCount: number;
+}
+
 export interface CodexPelicanBatch {
   id: string;
   revision: number;
@@ -58,6 +64,8 @@ export interface CodexPelicanBatch {
   deliveryInstructions?: string;
   items: CodexPelicanItem[];
   error?: string;
+  /** 仅模型指纹检测批次有值；普通测试和旧记录没有这个字段。 */
+  fingerprint?: CodexPelicanChallenge[];
 }
 
 export interface CodexPelicanRequest {
@@ -67,6 +75,17 @@ export interface CodexPelicanRequest {
   model: string;
   effort: string;
   concurrency: number;
+  /** 有值时进行模型指纹检测，题目由后端生成，prompt 会被忽略。 */
+  fingerprintRounds?: number;
+}
+
+/** 模型指纹检测的评分结果，字段与 Rust 侧 `Report` 对应。 */
+export interface CodexPelicanFingerprint {
+  verdict: 'scored' | 'partial' | 'unscorable' | 'notModel';
+  candidates: { name: string; family: string; probability: number | null }[];
+  /** rank 从 1 开始；null 表示参考库没有该模型，不能据此判断不一致。 */
+  claimed: { model: string; rank: number | null };
+  rounds: { parsedNumbers: number; minimumNumbers: number; accepted: boolean }[];
 }
 
 export interface CodexPelicanArtifact {
