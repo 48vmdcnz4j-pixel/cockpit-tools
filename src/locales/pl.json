@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animacja pelikana",
       "candy": "Zagadka z cukierkami",
+      "fingerprint": "Odcisk modelu (Dubias)",
       "custom": "Własne"
+    },
+    "fingerprint": {
+      "rounds": "Liczba rund",
+      "roundsOne": "1 runda · tylko ranking",
+      "roundsThree": "3 rundy · z poziomem pewności",
+      "help": "Model odruchowo zapisuje około 300 liczb, a jego nawyki są porównywane z biblioteką wzorców, aby znaleźć najbardziej podobny model. Pomaga sprawdzić, czy pośrednik nie podmienił modelu. Każda runda to osobne żądanie i zużywa limit. Przy pierwszym użyciu pobierane jest około 7,5 MB danych wzorcowych.",
+      "analyzing": "Porównywanie odcisków. Przy pierwszym użyciu pobierane są dane wzorcowe…",
+      "closest": "Najbardziej podobny: {{name}}",
+      "confidence": "Pewność {{percent}}%",
+      "rankOnly": "Tylko ranking",
+      "unscorable": "Za mało prawidłowych liczb, aby ocenić",
+      "notModel": "Nie wygląda na liczby zapisane przez model językowy",
+      "claimedMatch": "Zgodny z wybranym modelem {{model}}",
+      "claimedRank": "Wybrany model {{model}} zajmuje miejsce {{rank}}",
+      "claimedUnknown": "Biblioteka wzorców nie zawiera {{model}}, porównanie jest niemożliwe",
+      "round": "Runda {{number}} · prawidłowe liczby: {{count}} (wymagane co najmniej {{minimum}})",
+      "disclaimer": "Ranking obejmuje tylko bibliotekę wzorców i nie dowodzi tożsamości modelu. Powtórz test i weź pod uwagę inne przesłanki."
     },
     "benchmark": "Zadanie",
     "results": "Wyniki testu",
@@ -210,7 +228,9 @@
       "historyMissing": "Nie znaleziono wpisu testu.",
       "invalidId": "Nieprawidłowy identyfikator wpisu.",
       "providerUnavailable": "Dostawca lub zapisany klucz API jest niedostępny.",
-      "providerChanged": "Adres lub protokół uległ zmianie. Rozpocznij nowy test."
+      "providerChanged": "Adres lub protokół uległ zmianie. Rozpocznij nowy test.",
+      "fingerprintData": "Nie udało się pobrać danych wzorcowych. Sprawdź sieć lub proxy i spróbuj ponownie",
+      "fingerprintScoring": "Nie udało się ocenić odcisku"
     },
     "title": "Test konta",
     "description": "Porównuj konta równolegle dla tego samego polecenia. Jedno pytanie nie dowodzi spadku możliwości.",

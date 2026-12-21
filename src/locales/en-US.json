@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Pelican animation",
       "candy": "Candy reasoning",
+      "fingerprint": "Model fingerprint (Dubias)",
       "custom": "Custom"
+    },
+    "fingerprint": {
+      "rounds": "Rounds",
+      "roundsOne": "1 round · ranking only",
+      "roundsThree": "3 rounds · with confidence",
+      "help": "Asks the model to write about 300 numbers on instinct, then compares its habits with a reference library to find the closest model. Useful for checking whether a relay swapped the model. Each round is a separate request and uses quota. The first run downloads about 7.5 MB of reference data.",
+      "analyzing": "Comparing fingerprints. The first run downloads reference data…",
+      "closest": "Closest to {{name}}",
+      "confidence": "Confidence {{percent}}%",
+      "rankOnly": "Ranking only",
+      "unscorable": "Too few valid numbers to judge",
+      "notModel": "Does not look like numbers written by a language model",
+      "claimedMatch": "Matches the selected model {{model}}",
+      "claimedRank": "The selected model {{model}} ranks no. {{rank}}",
+      "claimedUnknown": "{{model}} is not in the reference library, so it cannot be compared",
+      "round": "Round {{number}} · {{count}} valid numbers (at least {{minimum}} needed)",
+      "disclaimer": "The ranking only covers models in the reference library and does not prove identity. Repeat the test and weigh other evidence."
     },
     "benchmark": "Test case",
     "results": "Test results",
@@ -210,7 +228,9 @@
       "historyMissing": "Test record not found.",
       "invalidId": "Invalid record identifier.",
       "providerUnavailable": "The provider or saved API key is unavailable.",
-      "providerChanged": "The provider endpoint or protocol has changed. Start a new test."
+      "providerChanged": "The provider endpoint or protocol has changed. Start a new test.",
+      "fingerprintData": "Reference data could not be downloaded. Check your network or proxy and try again",
+      "fingerprintScoring": "Fingerprint scoring failed"
     },
     "title": "Account tests",
     "description": "Compare accounts on the same prompt in parallel. One question cannot establish account degradation.",

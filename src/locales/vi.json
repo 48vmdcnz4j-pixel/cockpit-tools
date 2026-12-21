@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Hoạt ảnh bồ nông",
       "candy": "Suy luận kẹo",
+      "fingerprint": "Dấu vân tay mô hình (Dubias)",
       "custom": "Tùy chỉnh"
+    },
+    "fingerprint": {
+      "rounds": "Số vòng",
+      "roundsOne": "1 vòng · chỉ xếp hạng",
+      "roundsThree": "3 vòng · có độ tin cậy",
+      "help": "Mô hình viết theo bản năng khoảng 300 con số, sau đó thói quen chọn số được so với thư viện tham chiếu để tìm mô hình giống nhất. Hữu ích để kiểm tra dịch vụ trung gian có đổi mô hình hay không. Mỗi vòng là một yêu cầu riêng và tiêu tốn hạn mức. Lần đầu sẽ tải khoảng 7,5 MB dữ liệu tham chiếu.",
+      "analyzing": "Đang so sánh dấu vân tay. Lần đầu sẽ tải dữ liệu tham chiếu…",
+      "closest": "Giống nhất: {{name}}",
+      "confidence": "Độ tin cậy {{percent}}%",
+      "rankOnly": "Chỉ xếp hạng",
+      "unscorable": "Quá ít số hợp lệ để đánh giá",
+      "notModel": "Không giống các con số do mô hình ngôn ngữ viết",
+      "claimedMatch": "Khớp với mô hình đã chọn {{model}}",
+      "claimedRank": "Mô hình đã chọn {{model}} xếp thứ {{rank}}",
+      "claimedUnknown": "Thư viện tham chiếu không có {{model}} nên không thể so sánh",
+      "round": "Vòng {{number}} · {{count}} số hợp lệ (cần ít nhất {{minimum}})",
+      "disclaimer": "Xếp hạng chỉ trong phạm vi thư viện tham chiếu và không chứng minh danh tính mô hình. Hãy kiểm tra nhiều lần và cân nhắc bằng chứng khác."
     },
     "benchmark": "Đề kiểm tra",
     "results": "Kết quả kiểm thử",
@@ -210,7 +228,9 @@
       "historyMissing": "Không tìm thấy bản ghi lần thử.",
       "invalidId": "Mã bản ghi không hợp lệ.",
       "providerUnavailable": "Nhà cung cấp hoặc khóa API đã lưu không khả dụng.",
-      "providerChanged": "Địa chỉ hoặc giao thức đã thay đổi. Hãy tạo phép thử mới."
+      "providerChanged": "Địa chỉ hoặc giao thức đã thay đổi. Hãy tạo phép thử mới.",
+      "fingerprintData": "Không tải được dữ liệu tham chiếu. Hãy kiểm tra mạng hoặc proxy rồi thử lại",
+      "fingerprintScoring": "Chấm điểm dấu vân tay thất bại"
     },
     "title": "Kiểm tra tài khoản",
     "description": "So sánh tài khoản song song với cùng lời nhắc. Một câu không chứng minh sự giảm năng lực.",

@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animation pélican",
       "candy": "Logique des bonbons",
+      "fingerprint": "Empreinte du modèle (Dubias)",
       "custom": "Personnalisé"
+    },
+    "fingerprint": {
+      "rounds": "Nombre de tours",
+      "roundsOne": "1 tour · classement seul",
+      "roundsThree": "3 tours · avec indice de confiance",
+      "help": "Le modèle écrit spontanément environ 300 nombres, puis ses habitudes sont comparées à une bibliothèque de référence pour trouver le modèle le plus proche. Utile pour vérifier si un relais a remplacé le modèle. Chaque tour est une requête distincte et consomme du quota. La première utilisation télécharge environ 7,5 Mo de données de référence.",
+      "analyzing": "Comparaison des empreintes. La première utilisation télécharge les données de référence…",
+      "closest": "Le plus proche : {{name}}",
+      "confidence": "Confiance {{percent}} %",
+      "rankOnly": "Classement seul",
+      "unscorable": "Trop peu de nombres valides pour conclure",
+      "notModel": "Ne ressemble pas à des nombres écrits par un modèle de langage",
+      "claimedMatch": "Correspond au modèle sélectionné {{model}}",
+      "claimedRank": "Le modèle sélectionné {{model}} est classé n° {{rank}}",
+      "claimedUnknown": "{{model}} est absent de la bibliothèque de référence, comparaison impossible",
+      "round": "Tour {{number}} · {{count}} nombres valides (minimum requis : {{minimum}})",
+      "disclaimer": "Le classement se limite à la bibliothèque de référence et ne prouve pas l’identité du modèle. Répétez le test et tenez compte d’autres éléments."
     },
     "benchmark": "Épreuve",
     "results": "Résultats du test",
@@ -210,7 +228,9 @@
       "historyMissing": "Test introuvable dans l’historique.",
       "invalidId": "Identifiant de l’enregistrement invalide.",
       "providerUnavailable": "Le fournisseur ou la clé API enregistrée est indisponible.",
-      "providerChanged": "L’adresse ou le protocole a changé. Lancez un nouveau test."
+      "providerChanged": "L’adresse ou le protocole a changé. Lancez un nouveau test.",
+      "fingerprintData": "Impossible de télécharger les données de référence. Vérifiez le réseau ou le proxy, puis réessayez",
+      "fingerprintScoring": "Échec de l’évaluation de l’empreinte"
     },
     "title": "Test de compte",
     "description": "Comparer les comptes en parallèle sur la même consigne. Une seule question ne prouve pas une baisse de capacité.",

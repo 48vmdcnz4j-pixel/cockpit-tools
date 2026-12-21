@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animazione pellicano",
       "candy": "Logica caramelle",
+      "fingerprint": "Impronta del modello (Dubias)",
       "custom": "Personalizzato"
+    },
+    "fingerprint": {
+      "rounds": "Turni",
+      "roundsOne": "1 turno · solo classifica",
+      "roundsThree": "3 turni · con affidabilità",
+      "help": "Il modello scrive d’istinto circa 300 numeri e le sue abitudini vengono confrontate con una libreria di riferimento per trovare il modello più simile. Utile per verificare se un relay ha sostituito il modello. Ogni turno è una richiesta separata e consuma quota. Al primo utilizzo vengono scaricati circa 7,5 MB di dati di riferimento.",
+      "analyzing": "Confronto delle impronte in corso. Al primo utilizzo vengono scaricati i dati di riferimento…",
+      "closest": "Più simile a {{name}}",
+      "confidence": "Affidabilità {{percent}}%",
+      "rankOnly": "Solo classifica",
+      "unscorable": "Troppo pochi numeri validi per valutare",
+      "notModel": "Non sembrano numeri scritti da un modello linguistico",
+      "claimedMatch": "Corrisponde al modello selezionato {{model}}",
+      "claimedRank": "Il modello selezionato {{model}} è al posto {{rank}}",
+      "claimedUnknown": "{{model}} non è nella libreria di riferimento, confronto impossibile",
+      "round": "Turno {{number}} · {{count}} numeri validi (minimo {{minimum}})",
+      "disclaimer": "La classifica riguarda solo la libreria di riferimento e non dimostra l’identità del modello. Ripeti il test e considera altri elementi."
     },
     "benchmark": "Esercizio",
     "results": "Risultati del test",
@@ -210,7 +228,9 @@
       "historyMissing": "Test non trovato nella cronologia.",
       "invalidId": "Identificativo del record non valido.",
       "providerUnavailable": "Il fornitore o la chiave API salvata non è disponibile.",
-      "providerChanged": "L’indirizzo o il protocollo è cambiato. Avvia un nuovo test."
+      "providerChanged": "L’indirizzo o il protocollo è cambiato. Avvia un nuovo test.",
+      "fingerprintData": "Impossibile scaricare i dati di riferimento. Controlla la rete o il proxy e riprova",
+      "fingerprintScoring": "Valutazione dell’impronta non riuscita"
     },
     "title": "Test account",
     "description": "Confronta gli account in parallelo con la stessa istruzione. Una domanda non dimostra un calo di capacità.",

@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "ペリカン動画",
       "candy": "キャンディ推論",
+      "fingerprint": "モデル指紋（Dubias）",
       "custom": "カスタム"
+    },
+    "fingerprint": {
+      "rounds": "検査回数",
+      "roundsOne": "1 回 · 順位のみ",
+      "roundsThree": "3 回 · 信頼度あり",
+      "help": "モデルに直感で約 300 個の数字を書かせ、選び方の癖を参照ライブラリと比べて最も近いモデルを探します。中継サービスがモデルを差し替えていないかの確認に役立ちます。1 回ごとに個別のリクエストとなり、クォータを消費します。初回は約 7.5 MB の参照データをダウンロードします。",
+      "analyzing": "指紋を照合しています。初回は参照データをダウンロードします…",
+      "closest": "最も近いモデル：{{name}}",
+      "confidence": "信頼度 {{percent}}%",
+      "rankOnly": "順位のみ",
+      "unscorable": "有効な数字が少なすぎて判定できません",
+      "notModel": "言語モデルが書いた数字らしくありません",
+      "claimedMatch": "選択したモデル {{model}} と一致",
+      "claimedRank": "選択したモデル {{model}} は {{rank}} 位",
+      "claimedUnknown": "{{model}} は参照ライブラリにないため比較できません",
+      "round": "{{number}} 回目 · 有効な数字 {{count}} 個（最低 {{minimum}} 個必要）",
+      "disclaimer": "順位は参照ライブラリ内での比較であり、モデルの正体を証明するものではありません。繰り返し検査し、ほかの根拠と合わせて判断してください。"
     },
     "benchmark": "テスト問題",
     "results": "テスト結果",
@@ -210,7 +228,9 @@
       "historyMissing": "テスト履歴が見つかりません。",
       "invalidId": "履歴 ID が無効です。",
       "providerUnavailable": "プロバイダーまたは保存済み API キーを利用できません。",
-      "providerChanged": "接続先またはプロトコルが変更されました。新しいテストを開始してください。"
+      "providerChanged": "接続先またはプロトコルが変更されました。新しいテストを開始してください。",
+      "fingerprintData": "参照データをダウンロードできませんでした。ネットワークやプロキシを確認して再試行してください",
+      "fingerprintScoring": "指紋の採点に失敗しました"
     },
     "title": "アカウント評価",
     "description": "同じ問題でアカウントを並列比較します。1 問だけでは性能低下を判断できません。",

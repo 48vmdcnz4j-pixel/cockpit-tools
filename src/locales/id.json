@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animasi pelikan",
       "candy": "Logika permen",
+      "fingerprint": "Sidik jari model (Dubias)",
       "custom": "Kustom"
+    },
+    "fingerprint": {
+      "rounds": "Jumlah putaran",
+      "roundsOne": "1 putaran · hanya peringkat",
+      "roundsThree": "3 putaran · dengan tingkat keyakinan",
+      "help": "Model menulis sekitar 300 angka secara spontan, lalu kebiasaannya dibandingkan dengan pustaka referensi untuk menemukan model yang paling mirip. Berguna untuk memeriksa apakah perantara mengganti model. Setiap putaran adalah permintaan terpisah dan memakai kuota. Penggunaan pertama mengunduh sekitar 7,5 MB data referensi.",
+      "analyzing": "Membandingkan sidik jari. Penggunaan pertama mengunduh data referensi…",
+      "closest": "Paling mirip dengan {{name}}",
+      "confidence": "Keyakinan {{percent}}%",
+      "rankOnly": "Hanya peringkat",
+      "unscorable": "Angka valid terlalu sedikit untuk dinilai",
+      "notModel": "Tidak tampak seperti angka yang ditulis model bahasa",
+      "claimedMatch": "Cocok dengan model yang dipilih {{model}}",
+      "claimedRank": "Model yang dipilih {{model}} berada di peringkat {{rank}}",
+      "claimedUnknown": "{{model}} tidak ada di pustaka referensi sehingga tidak dapat dibandingkan",
+      "round": "Putaran {{number}} · {{count}} angka valid (minimal {{minimum}})",
+      "disclaimer": "Peringkat hanya mencakup pustaka referensi dan tidak membuktikan identitas model. Ulangi pengujian dan pertimbangkan bukti lain."
     },
     "benchmark": "Soal uji",
     "results": "Hasil pengujian",
@@ -210,7 +228,9 @@
       "historyMissing": "Catatan pengujian tidak ditemukan.",
       "invalidId": "Pengenal catatan tidak valid.",
       "providerUnavailable": "Penyedia atau kunci API tersimpan tidak tersedia.",
-      "providerChanged": "Alamat atau protokol berubah. Mulai tes baru."
+      "providerChanged": "Alamat atau protokol berubah. Mulai tes baru.",
+      "fingerprintData": "Data referensi tidak dapat diunduh. Periksa jaringan atau proxy lalu coba lagi",
+      "fingerprintScoring": "Penilaian sidik jari gagal"
     },
     "title": "Uji akun",
     "description": "Bandingkan akun secara paralel dengan instruksi yang sama. Satu soal tidak membuktikan penurunan kemampuan.",

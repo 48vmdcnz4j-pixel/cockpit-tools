@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "鵜鶘動畫",
       "candy": "糖果推理",
+      "fingerprint": "模型指紋（Dubias）",
       "custom": "自訂"
+    },
+    "fingerprint": {
+      "rounds": "檢測輪數",
+      "roundsOne": "1 輪 · 只出排名",
+      "roundsThree": "3 輪 · 含信賴度",
+      "help": "讓模型憑第一反應寫約 300 個數字，再與參考庫比對選數習慣，找出最像的模型。適合檢查中轉站有沒有更換模型。每輪都是一次獨立請求，會消耗額度。首次使用需下載約 7.5 MB 參考資料。",
+      "analyzing": "正在比對指紋，首次使用需下載參考資料…",
+      "closest": "最像 {{name}}",
+      "confidence": "信賴度 {{percent}}%",
+      "rankOnly": "僅排名",
+      "unscorable": "有效數字太少，無法判斷",
+      "notModel": "不像語言模型寫出的數字",
+      "claimedMatch": "與所選模型 {{model}} 一致",
+      "claimedRank": "所選模型 {{model}} 排第 {{rank}}",
+      "claimedUnknown": "參考庫沒有 {{model}}，無法比對",
+      "round": "第 {{number}} 輪 · 有效數字 {{count}} 個（至少需要 {{minimum}} 個）",
+      "disclaimer": "排名只在參考庫範圍內比較，不能證明模型身分。請多測幾次並結合其他證據判斷。"
     },
     "benchmark": "測試題目",
     "results": "測試結果",
@@ -210,7 +228,9 @@
       "historyMissing": "找不到測試紀錄",
       "invalidId": "紀錄識別碼無效",
       "providerUnavailable": "供應商或已儲存的 API Key 無法使用。",
-      "providerChanged": "供應商位址或協定已變更，請建立新測試。"
+      "providerChanged": "供應商位址或協定已變更，請建立新測試。",
+      "fingerprintData": "參考資料下載失敗，請檢查網路或代理後重試",
+      "fingerprintScoring": "指紋評分失敗"
     },
     "title": "帳號測智",
     "description": "同題並行比較帳號表現，單題結果不能判定帳號降智。",

@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Pelikan-Animation",
       "candy": "Bonbon-Logik",
+      "fingerprint": "Modell-Fingerabdruck (Dubias)",
       "custom": "Eigene"
+    },
+    "fingerprint": {
+      "rounds": "Runden",
+      "roundsOne": "1 Runde · nur Rangfolge",
+      "roundsThree": "3 Runden · mit Konfidenz",
+      "help": "Das Modell schreibt spontan etwa 300 Zahlen. Seine Vorlieben werden mit einer Referenzbibliothek verglichen, um das ähnlichste Modell zu finden. Damit lässt sich prüfen, ob ein Relay das Modell ausgetauscht hat. Jede Runde ist eine eigene Anfrage und verbraucht Kontingent. Beim ersten Mal werden etwa 7,5 MB Referenzdaten geladen.",
+      "analyzing": "Fingerabdrücke werden verglichen. Beim ersten Mal werden Referenzdaten geladen…",
+      "closest": "Am ähnlichsten: {{name}}",
+      "confidence": "Konfidenz {{percent}} %",
+      "rankOnly": "Nur Rangfolge",
+      "unscorable": "Zu wenige gültige Zahlen für eine Beurteilung",
+      "notModel": "Sieht nicht nach Zahlen eines Sprachmodells aus",
+      "claimedMatch": "Stimmt mit dem gewählten Modell {{model}} überein",
+      "claimedRank": "Das gewählte Modell {{model}} liegt auf Platz {{rank}}",
+      "claimedUnknown": "{{model}} fehlt in der Referenzbibliothek, ein Vergleich ist nicht möglich",
+      "round": "Runde {{number}} · {{count}} gültige Zahlen (mindestens {{minimum}} nötig)",
+      "disclaimer": "Die Rangfolge gilt nur innerhalb der Referenzbibliothek und beweist keine Identität. Wiederholen Sie den Test und berücksichtigen Sie weitere Hinweise."
     },
     "benchmark": "Testaufgabe",
     "results": "Testergebnisse",
@@ -210,7 +228,9 @@
       "historyMissing": "Testeintrag nicht gefunden.",
       "invalidId": "Ungültige Eintragskennung.",
       "providerUnavailable": "Anbieter oder gespeicherter API-Schlüssel nicht verfügbar.",
-      "providerChanged": "Adresse oder Protokoll wurde geändert. Einen neuen Test starten."
+      "providerChanged": "Adresse oder Protokoll wurde geändert. Einen neuen Test starten.",
+      "fingerprintData": "Referenzdaten konnten nicht geladen werden. Prüfen Sie Netzwerk oder Proxy und versuchen Sie es erneut",
+      "fingerprintScoring": "Bewertung des Fingerabdrucks fehlgeschlagen"
     },
     "title": "Kontotest",
     "description": "Konten parallel mit demselben Prompt vergleichen. Eine Frage belegt keinen Leistungsabfall.",

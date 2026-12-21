@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animação de pelicano",
       "candy": "Lógica de balas",
+      "fingerprint": "Impressão digital do modelo (Dubias)",
       "custom": "Personalizado"
+    },
+    "fingerprint": {
+      "rounds": "Rodadas",
+      "roundsOne": "1 rodada · só classificação",
+      "roundsThree": "3 rodadas · com confiança",
+      "help": "O modelo escreve por instinto cerca de 300 números, e seus hábitos são comparados com uma biblioteca de referência para encontrar o modelo mais parecido. Útil para verificar se um intermediário trocou o modelo. Cada rodada é uma solicitação separada e consome cota. O primeiro uso baixa cerca de 7,5 MB de dados de referência.",
+      "analyzing": "Comparando impressões digitais. O primeiro uso baixa os dados de referência…",
+      "closest": "Mais parecido com {{name}}",
+      "confidence": "Confiança {{percent}}%",
+      "rankOnly": "Só classificação",
+      "unscorable": "Poucos números válidos para avaliar",
+      "notModel": "Não parecem números escritos por um modelo de linguagem",
+      "claimedMatch": "Corresponde ao modelo selecionado {{model}}",
+      "claimedRank": "O modelo selecionado {{model}} está em {{rank}}º lugar",
+      "claimedUnknown": "{{model}} não está na biblioteca de referência e não pode ser comparado",
+      "round": "Rodada {{number}} · {{count}} números válidos (mínimo de {{minimum}})",
+      "disclaimer": "A classificação abrange só a biblioteca de referência e não comprova a identidade do modelo. Repita o teste e considere outras evidências."
     },
     "benchmark": "Questão",
     "results": "Resultados do teste",
@@ -210,7 +228,9 @@
       "historyMissing": "Registro de teste não encontrado.",
       "invalidId": "Identificador de registro inválido.",
       "providerUnavailable": "O fornecedor ou a chave API salva está indisponível.",
-      "providerChanged": "O endereço ou protocolo mudou. Inicie um novo teste."
+      "providerChanged": "O endereço ou protocolo mudou. Inicie um novo teste.",
+      "fingerprintData": "Não foi possível baixar os dados de referência. Verifique a rede ou o proxy e tente novamente",
+      "fingerprintScoring": "Falha ao avaliar a impressão digital"
     },
     "title": "Teste de conta",
     "description": "Compare contas em paralelo com a mesma instrução. Uma questão não comprova perda de capacidade.",

@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animace pelikána",
       "candy": "Úloha s bonbony",
+      "fingerprint": "Otisk modelu (Dubias)",
       "custom": "Vlastní"
+    },
+    "fingerprint": {
+      "rounds": "Počet kol",
+      "roundsOne": "1 kolo · jen pořadí",
+      "roundsThree": "3 kola · s mírou jistoty",
+      "help": "Model spontánně napíše asi 300 čísel a jeho zvyky se porovnají s referenční knihovnou, aby se našel nejpodobnější model. Hodí se k ověření, zda prostředník model nevyměnil. Každé kolo je samostatný požadavek a spotřebovává kvótu. Při prvním použití se stáhne asi 7,5 MB referenčních dat.",
+      "analyzing": "Porovnávání otisků. Při prvním použití se stahují referenční data…",
+      "closest": "Nejpodobnější: {{name}}",
+      "confidence": "Jistota {{percent}} %",
+      "rankOnly": "Jen pořadí",
+      "unscorable": "Příliš málo platných čísel k posouzení",
+      "notModel": "Nevypadá to na čísla napsaná jazykovým modelem",
+      "claimedMatch": "Odpovídá vybranému modelu {{model}}",
+      "claimedRank": "Vybraný model {{model}} je na {{rank}}. místě",
+      "claimedUnknown": "{{model}} není v referenční knihovně, nelze porovnat",
+      "round": "{{number}}. kolo · platná čísla: {{count}} (potřeba alespoň {{minimum}})",
+      "disclaimer": "Pořadí platí jen v rámci referenční knihovny a nedokazuje totožnost modelu. Test zopakujte a zvažte i další důkazy."
     },
     "benchmark": "Úloha",
     "results": "Výsledky testu",
@@ -210,7 +228,9 @@
       "historyMissing": "Záznam testu nebyl nalezen.",
       "invalidId": "Neplatný identifikátor záznamu.",
       "providerUnavailable": "Poskytovatel nebo uložený klíč API není dostupný.",
-      "providerChanged": "Adresa nebo protokol se změnil. Spusťte nový test."
+      "providerChanged": "Adresa nebo protokol se změnil. Spusťte nový test.",
+      "fingerprintData": "Referenční data se nepodařilo stáhnout. Zkontrolujte síť nebo proxy a zkuste to znovu",
+      "fingerprintScoring": "Vyhodnocení otisku se nezdařilo"
     },
     "title": "Test účtu",
     "description": "Porovnávejte účty souběžně se stejným zadáním. Jedna otázka neprokazuje zhoršení schopností.",

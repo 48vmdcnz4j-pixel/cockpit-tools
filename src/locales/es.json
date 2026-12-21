@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Animación de pelícano",
       "candy": "Lógica de caramelos",
+      "fingerprint": "Huella del modelo (Dubias)",
       "custom": "Personalizado"
+    },
+    "fingerprint": {
+      "rounds": "Rondas",
+      "roundsOne": "1 ronda · solo clasificación",
+      "roundsThree": "3 rondas · con confianza",
+      "help": "El modelo escribe por instinto unos 300 números y sus hábitos se comparan con una biblioteca de referencia para encontrar el modelo más parecido. Sirve para comprobar si un intermediario cambió el modelo. Cada ronda es una solicitud independiente y consume cuota. El primer uso descarga unos 7,5 MB de datos de referencia.",
+      "analyzing": "Comparando huellas. El primer uso descarga los datos de referencia…",
+      "closest": "Más parecido a {{name}}",
+      "confidence": "Confianza {{percent}} %",
+      "rankOnly": "Solo clasificación",
+      "unscorable": "Hay muy pocos números válidos para evaluar",
+      "notModel": "No parecen números escritos por un modelo de lenguaje",
+      "claimedMatch": "Coincide con el modelo seleccionado {{model}}",
+      "claimedRank": "El modelo seleccionado {{model}} ocupa el puesto {{rank}}",
+      "claimedUnknown": "{{model}} no está en la biblioteca de referencia y no se puede comparar",
+      "round": "Ronda {{number}} · {{count}} números válidos (mínimo {{minimum}})",
+      "disclaimer": "La clasificación solo abarca la biblioteca de referencia y no demuestra la identidad del modelo. Repite la prueba y ten en cuenta otras evidencias."
     },
     "benchmark": "Ejercicio",
     "results": "Resultados",
@@ -210,7 +228,9 @@
       "historyMissing": "No se encontró el registro de prueba.",
       "invalidId": "Identificador de registro no válido.",
       "providerUnavailable": "El proveedor o la clave API guardada no está disponible.",
-      "providerChanged": "La dirección o el protocolo ha cambiado. Inicia otra prueba."
+      "providerChanged": "La dirección o el protocolo ha cambiado. Inicia otra prueba.",
+      "fingerprintData": "No se pudieron descargar los datos de referencia. Revisa la red o el proxy e inténtalo de nuevo",
+      "fingerprintScoring": "Error al evaluar la huella"
     },
     "title": "Prueba de cuenta",
     "description": "Compara cuentas en paralelo con la misma instrucción. Una pregunta no demuestra una pérdida de capacidad.",

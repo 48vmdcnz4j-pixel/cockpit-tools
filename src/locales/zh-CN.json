@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "鹈鹕动画",
       "candy": "糖果推理",
+      "fingerprint": "模型指纹（Dubias）",
       "custom": "自定义"
+    },
+    "fingerprint": {
+      "rounds": "检测轮数",
+      "roundsOne": "1 轮 · 只出排名",
+      "roundsThree": "3 轮 · 含置信度",
+      "help": "让模型凭第一反应写约 300 个数字，再和参考库比对选数习惯，找出最像的模型。适合检查中转站有没有换模型。每轮都是一次独立请求，会消耗额度。首次使用需下载约 7.5 MB 参考数据。",
+      "analyzing": "正在比对指纹，首次使用需下载参考数据…",
+      "closest": "最像 {{name}}",
+      "confidence": "置信度 {{percent}}%",
+      "rankOnly": "仅排名",
+      "unscorable": "有效数字太少，无法判断",
+      "notModel": "不像语言模型写出的数字",
+      "claimedMatch": "与所选模型 {{model}} 一致",
+      "claimedRank": "所选模型 {{model}} 排第 {{rank}}",
+      "claimedUnknown": "参考库没有 {{model}}，无法比对",
+      "round": "第 {{number}} 轮 · 有效数字 {{count}} 个（至少需要 {{minimum}} 个）",
+      "disclaimer": "排名只在参考库范围内比较，不能证明模型身份。请多测几次并结合其他证据判断。"
     },
     "benchmark": "测试题目",
     "results": "测试结果",
@@ -210,7 +228,9 @@
       "historyMissing": "未找到测试记录",
       "invalidId": "记录标识无效",
       "providerUnavailable": "供应商或已保存的 API Key 不可用。",
-      "providerChanged": "供应商地址或协议已变更，请新建测试。"
+      "providerChanged": "供应商地址或协议已变更，请新建测试。",
+      "fingerprintData": "参考数据下载失败，请检查网络或代理后重试",
+      "fingerprintScoring": "指纹评分失败"
     },
     "title": "账号测智",
     "description": "同题并行比较账号表现，单题结果不能判定账号降智。",

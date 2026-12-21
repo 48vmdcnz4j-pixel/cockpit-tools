@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "펠리컨 애니메이션",
       "candy": "사탕 추론",
+      "fingerprint": "모델 지문 (Dubias)",
       "custom": "직접 입력"
+    },
+    "fingerprint": {
+      "rounds": "검사 횟수",
+      "roundsOne": "1회 · 순위만",
+      "roundsThree": "3회 · 신뢰도 포함",
+      "help": "모델에게 직감으로 숫자 약 300개를 쓰게 한 뒤, 숫자 선택 습관을 참조 라이브러리와 비교해 가장 비슷한 모델을 찾습니다. 중계 서비스가 모델을 바꿨는지 확인할 때 유용합니다. 매회 별도 요청이며 할당량을 사용합니다. 처음 사용할 때 약 7.5 MB의 참조 데이터를 다운로드합니다.",
+      "analyzing": "지문을 비교하는 중입니다. 처음에는 참조 데이터를 다운로드합니다…",
+      "closest": "가장 비슷한 모델: {{name}}",
+      "confidence": "신뢰도 {{percent}}%",
+      "rankOnly": "순위만",
+      "unscorable": "유효한 숫자가 너무 적어 판단할 수 없습니다",
+      "notModel": "언어 모델이 쓴 숫자로 보이지 않습니다",
+      "claimedMatch": "선택한 모델 {{model}}과(와) 일치",
+      "claimedRank": "선택한 모델 {{model}}의 순위는 {{rank}}위",
+      "claimedUnknown": "참조 라이브러리에 {{model}}이(가) 없어 비교할 수 없습니다",
+      "round": "{{number}}회차 · 유효한 숫자 {{count}}개 (최소 {{minimum}}개 필요)",
+      "disclaimer": "순위는 참조 라이브러리 안에서만 비교한 것이며 모델의 정체를 증명하지 않습니다. 여러 번 검사하고 다른 근거와 함께 판단하세요."
     },
     "benchmark": "검사 문제",
     "results": "테스트 결과",
@@ -210,7 +228,9 @@
       "historyMissing": "테스트 기록을 찾을 수 없습니다.",
       "invalidId": "기록 식별자가 올바르지 않습니다.",
       "providerUnavailable": "공급자 또는 저장된 API 키를 사용할 수 없습니다.",
-      "providerChanged": "공급자 주소나 프로토콜이 변경되었습니다. 새 테스트를 시작하세요."
+      "providerChanged": "공급자 주소나 프로토콜이 변경되었습니다. 새 테스트를 시작하세요.",
+      "fingerprintData": "참조 데이터를 다운로드하지 못했습니다. 네트워크나 프록시를 확인한 뒤 다시 시도하세요",
+      "fingerprintScoring": "지문 채점에 실패했습니다"
     },
     "title": "계정 성능 검사",
     "description": "같은 문제로 계정 성능을 병렬 비교합니다. 한 문제로 성능 저하를 판단할 수 없습니다.",

@@ -183,7 +183,25 @@
     "benchmarks": {
       "animation": "Pelikan animasyonu",
       "candy": "Şeker mantığı",
+      "fingerprint": "Model parmak izi (Dubias)",
       "custom": "Özel"
+    },
+    "fingerprint": {
+      "rounds": "Tur sayısı",
+      "roundsOne": "1 tur · yalnızca sıralama",
+      "roundsThree": "3 tur · güven oranıyla",
+      "help": "Model içgüdüsel olarak yaklaşık 300 sayı yazar, ardından alışkanlıkları bir referans kitaplığıyla karşılaştırılarak en benzer model bulunur. Bir aracının modeli değiştirip değiştirmediğini kontrol etmeye yarar. Her tur ayrı bir istektir ve kota harcar. İlk kullanımda yaklaşık 7,5 MB referans verisi indirilir.",
+      "analyzing": "Parmak izleri karşılaştırılıyor. İlk kullanımda referans verileri indirilir…",
+      "closest": "En benzer model: {{name}}",
+      "confidence": "Güven %{{percent}}",
+      "rankOnly": "Yalnızca sıralama",
+      "unscorable": "Değerlendirmek için geçerli sayı çok az",
+      "notModel": "Bir dil modelinin yazdığı sayılara benzemiyor",
+      "claimedMatch": "Seçilen {{model}} modeliyle eşleşiyor",
+      "claimedRank": "Seçilen {{model}} modeli {{rank}}. sırada",
+      "claimedUnknown": "{{model}} referans kitaplığında yok, karşılaştırılamıyor",
+      "round": "{{number}}. tur · {{count}} geçerli sayı (en az {{minimum}} gerekli)",
+      "disclaimer": "Sıralama yalnızca referans kitaplığını kapsar ve modelin kimliğini kanıtlamaz. Testi tekrarlayın ve diğer kanıtları da dikkate alın."
     },
     "benchmark": "Test sorusu",
     "results": "Test sonuçları",
@@ -210,7 +228,9 @@
       "historyMissing": "Test kaydı bulunamadı.",
       "invalidId": "Geçersiz kayıt kimliği.",
       "providerUnavailable": "Sağlayıcı veya kayıtlı API anahtarı kullanılamıyor.",
-      "providerChanged": "Adres veya protokol değişti. Yeni bir test başlatın."
+      "providerChanged": "Adres veya protokol değişti. Yeni bir test başlatın.",
+      "fingerprintData": "Referans verileri indirilemedi. Ağınızı veya proxy ayarınızı kontrol edip yeniden deneyin",
+      "fingerprintScoring": "Parmak izi değerlendirilemedi"
     },
     "title": "Hesap testi",
     "description": "Hesapları aynı istemle paralel karşılaştırın. Tek soru yetenek düşüşünü kanıtlamaz.",
