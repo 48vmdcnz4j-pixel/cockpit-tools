@@ -49,7 +49,7 @@ export function PelicanFingerprint({ state }: { state: PelicanFingerprintState }
   const { t } = useTranslation();
   const { report, error, loading, retry } = state;
   if (loading) return <p className="pelican-score-note" role="status">{t('pelican.fingerprint.analyzing')}</p>;
-  if (error) return <div className="pelican-score"><p className="pelican-cell-error" role="alert">{error}</p>
+  if (error) return <div className="pelican-score"><p className="pelican-score-note" role="alert">{error}</p>
     <button type="button" className="btn btn-secondary" onClick={retry}>{t('common.windowsOperation.retry')}</button></div>;
   if (!report) return null;
 
