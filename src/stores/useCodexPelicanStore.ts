@@ -14,7 +14,8 @@ interface PelicanState {
   selectedAccountIds: string[];
   sourceMode: 'accounts' | 'providers';
   providerTargets: CodexPelicanProviderTarget[];
-  draft: Pick<CodexPelicanRequest, 'model' | 'effort' | 'concurrency'> & { prompt?: string };
+  /** fingerprintRounds 有值表示当前选的是「模型指纹」，此时不使用 prompt。 */
+  draft: Pick<CodexPelicanRequest, 'model' | 'effort' | 'concurrency' | 'fingerprintRounds'> & { prompt?: string };
   dismissedIds: Set<string>;
   starting: boolean;
   startSnapshots: Map<string, CodexPelicanBatch>;
@@ -67,7 +68,11 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
       selectedAccountIds: [...new Set(batch.items.map((item) => item.accountId))],
       sourceMode: batch.items.some((item) => item.provider) ? 'providers' : 'accounts',
       providerTargets: batch.items.flatMap((item) => item.provider ? [{ providerId: item.provider.providerId, apiKeyId: item.provider.apiKeyId, model: item.provider.model }] : []),
-      draft: { prompt: batch.prompt, model: batch.model, effort: batch.effort, concurrency: batch.concurrency },
+      draft: {
+        // 指纹题目每次随机生成，不能把上一次的题目当成自定义提示词带回来。
+        ...(batch.fingerprint?.length ? { fingerprintRounds: batch.fingerprint.length } : { prompt: batch.prompt }),
+        model: batch.model, effort: batch.effort, concurrency: batch.concurrency,
+      },
     });
   },
   show: (view) => set({ visible: true, view, ...(view === 'results' ? { batch: get().active } : {}) }),
