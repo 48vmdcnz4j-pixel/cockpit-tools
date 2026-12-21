@@ -1,0 +1,86 @@
+# 二开版本的 Windows x64 打包流程。
+#
+# 为什么不用 release.yml：它依赖原作者的签名密钥、暂存 Release 和多个前置任务，在别人的仓库里跑不通。
+# 产物：安装包（NSIS 的 setup.exe）和免安装的 exe，从本次运行页面的 Artifacts 下载。
+# 约束：没有代码签名证书，安装时 SmartScreen 会提示“未知发布者”。
+name: Fork Windows x64
+
+on:
+  # GitHub 只允许手动触发已在默认分支上的工作流，所以保留推送触发，不必改动 fork 的 main。
+  push:
+    branches:
+      - feat/dubias-fingerprint
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # 和本机打 Mac 包用同一个 Rust 版本，避免两边行为不一致。
+      - name: Rust setup
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"
+          rustup default 1.100.0
+
+      - name: Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      # 必须走 scripts/tauri.cjs：它会先编译随包附带的 cockpit-cli，直接 cargo build 会得到白屏程序。
+      # tauri.fork.conf.json 关闭了更新产物并清空更新地址，防止被官方版本覆盖。
+      - name: Build
+        shell: bash
+        run: node scripts/tauri.cjs build --ci --target "$TARGET" --bundles nsis --config src-tauri/tauri.fork.conf.json
+
+      # 确认程序没有依赖目标电脑上可能缺失的 VC++ 运行库。
+      - name: Check runtime imports
+        shell: pwsh
+        run: |
+          $release = "target/$env:TARGET/release"
+          ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/cockpit-tools.exe","$release/cockpit-cli.exe"
+
+      # 真正装一遍再启动：能发现资源缺失、启动即崩溃、白屏这类只看编译结果发现不了的问题。
+      - name: Install and launch
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "target/$env:TARGET/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Cockpit Tools/cockpit-tools.exe'
+          if (!(Test-Path $exe)) { throw "Installed executable not found: $exe" }
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 30
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+          [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          $bitmap.Save("$PWD/smoke/launch.png")
+          if ($app.HasExited) { throw "App exited during startup with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-screenshot
+          path: smoke/launch.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: cockpit-tools-windows-x64
+          if-no-files-found: error
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
