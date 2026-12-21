@@ -1,5 +1,6 @@
 use crate::modules::codex_pelican::{
-    self, Artifact, Batch, CleanupSummary, History, RetentionSettings, StartRequest,
+    self, Artifact, Batch, CleanupSummary, FingerprintReport, History, RetentionSettings,
+    StartRequest,
 };
 
 #[tauri::command]
@@ -73,6 +74,15 @@ pub async fn codex_pelican_dismiss(batch_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn codex_pelican_artifact(batch_id: String, item_id: String) -> Result<Artifact, String> {
     codex_pelican::artifact(batch_id, item_id).await
+}
+
+/// 给一条已完成的模型指纹检测结果评分；首次调用可能需要下载参考数据。
+#[tauri::command]
+pub async fn codex_pelican_fingerprint(
+    batch_id: String,
+    item_id: String,
+) -> Result<FingerprintReport, String> {
+    codex_pelican::fingerprint_report(batch_id, item_id).await
 }
 
 #[tauri::command]
