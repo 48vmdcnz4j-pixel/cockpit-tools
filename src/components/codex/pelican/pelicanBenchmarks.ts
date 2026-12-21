@@ -24,8 +24,16 @@ export const PELICAN_BENCHMARKS: Readonly<Record<string, string>> = {
   custom: '',
 };
 
+/**
+ * 模型指纹检测。故意不放进 PELICAN_BENCHMARKS：它没有固定提示词，
+ * 放个空字符串会让 pelicanBenchmark('') 把“自定义且未填写”误认成指纹检测。
+ */
+export const PELICAN_FINGERPRINT_ID = 'fingerprint';
+/** 可选轮数：1 轮只出排名，凑满 3 轮才有置信度；2 轮不比 1 轮多给信息，所以不提供。 */
+export const PELICAN_FINGERPRINT_ROUNDS = [3, 1] as const;
+
 // Selection and lookup are separate: retiring a case never rewrites saved prompts.
-export const PELICAN_BENCHMARK_IDS = ['animation', 'candy', ...SELECTABLE_SCORED_BENCHMARKS.map((entry) => entry.id), 'custom'];
+export const PELICAN_BENCHMARK_IDS = ['animation', 'candy', PELICAN_FINGERPRINT_ID, ...SELECTABLE_SCORED_BENCHMARKS.map((entry) => entry.id), 'custom'];
 
 export type PelicanBenchmark = keyof typeof PELICAN_BENCHMARKS;
 

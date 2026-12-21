@@ -14,7 +14,7 @@ import { ModalErrorMessage, useModalErrorState } from '../../ModalErrorMessage';
 import { pelicanError } from './pelicanUtils';
 import { defaultPelicanConcurrency, parsePelicanConcurrency, pelicanAccountContext } from './pelicanSetupModel';
 import { PelicanAccountSummary } from './PelicanAccountSummary';
-import { PELICAN_BENCHMARKS, PELICAN_BENCHMARK_IDS, pelicanBenchmark, pelicanBenchmarkLabel, type PelicanBenchmark } from './pelicanBenchmarks';
+import { PELICAN_BENCHMARKS, PELICAN_BENCHMARK_IDS, PELICAN_FINGERPRINT_ID, PELICAN_FINGERPRINT_ROUNDS, pelicanBenchmark, pelicanBenchmarkLabel, type PelicanBenchmark } from './pelicanBenchmarks';
 import { PelicanReference } from './PelicanReference';
 
 export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
@@ -29,7 +29,7 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
   const [selected, setSelected] = useState(() => new Set(initialIds));
   const draft = useCodexPelicanStore(state => state.draft);
   const updateDraft = useCodexPelicanStore(state => state.updateDraft);
-  const {model, effort} = draft;
+  const {model, effort, fingerprintRounds} = draft;
   const pinnedPrompt = useDurableUiSetting(CODEX_PELICAN_PINNED_PROMPT_KEY);
   const prompt = draft.prompt ?? (pinnedPrompt || CODEX_PELICAN_DEFAULT_PROMPT);
   const setModel = (model: string) => updateDraft({model});
@@ -84,17 +84,17 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
     if (providerMode && (!providerTargets.length || !providersValid)) return failField('providers');
     const parsedConcurrency = parsePelicanConcurrency(concurrency);
     if (parsedConcurrency == null) return failField('concurrency');
-    if (!prompt.trim()) return failField('prompt');
+    if (!fingerprintRounds && !prompt.trim()) return failField('prompt');
     if (!providerMode && !selectedIds.length) return failField('accounts');
     setBusy(true);
     try {
-      await useCodexPelicanStore.getState().start({ accountIds: providerMode ? [] : selectedIds, ...(providerMode ? {providerTargets} : {}), prompt, model: providerMode ? providerTargets[0].model.trim() : model.trim(), effort, concurrency: parsedConcurrency });
+      await useCodexPelicanStore.getState().start({ accountIds: providerMode ? [] : selectedIds, ...(providerMode ? {providerTargets} : {}), ...(fingerprintRounds ? { fingerprintRounds, prompt: '' } : { prompt }), model: providerMode ? providerTargets[0].model.trim() : model.trim(), effort, concurrency: parsedConcurrency });
     } catch (cause) { error.set(pelicanError(cause, t)); }
     finally { setBusy(false); }
   };
 
   const matchedBenchmark = pelicanBenchmark(prompt);
-  const currentBenchmark = customMode ? 'custom' : matchedBenchmark;
+  const currentBenchmark = fingerprintRounds ? PELICAN_FINGERPRINT_ID : customMode ? 'custom' : matchedBenchmark;
   const isPinned = Boolean(pinnedPrompt) && pinnedPrompt === prompt;
   const togglePinnedPrompt = async () => {
     if (busy || !prompt.trim()) return;
@@ -117,17 +117,30 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
 
   return <form className="pelican-setup" ref={formRef} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
     <p className="pelican-muted">{t(providerMode ? 'pelican.providerDescription' : 'pelican.description')}</p>
-    <p className="pelican-muted">{t('pelican.scoringHint')}</p>
+    {!fingerprintRounds && <p className="pelican-muted">{t('pelican.scoringHint')}</p>}
     <label>{t('pelican.benchmark')}
       <SingleSelectDropdown value={currentBenchmark} ariaLabel={t('pelican.benchmark')} disabled={busy}
         options={benchmarkOptions}
         onChange={(value) => {
+          fieldChanged();
+          if (value === PELICAN_FINGERPRINT_ID) {
+            updateDraft({ fingerprintRounds: PELICAN_FINGERPRINT_ROUNDS[0] });
+            return;
+          }
+          updateDraft({ fingerprintRounds: undefined });
           const isCustom = value === 'custom';
           setCustomMode(isCustom);
           setPrompt(isCustom ? pinnedPrompt ?? '' : PELICAN_BENCHMARKS[value as PelicanBenchmark]);
-          fieldChanged();
         }} />
     </label>
+    {fingerprintRounds ? <>
+      <label>{t('pelican.fingerprint.rounds')}
+        <SingleSelectDropdown value={String(fingerprintRounds)} ariaLabel={t('pelican.fingerprint.rounds')} disabled={busy}
+          options={PELICAN_FINGERPRINT_ROUNDS.map((rounds) => ({ value: String(rounds), label: t(rounds === 1 ? 'pelican.fingerprint.roundsOne' : 'pelican.fingerprint.roundsThree') }))}
+          onChange={(value) => { updateDraft({ fingerprintRounds: Number(value) }); fieldChanged(); }} />
+      </label>
+      <p className="pelican-muted">{t('pelican.fingerprint.help')}</p>
+    </> : <>
     <label>{t('pelican.prompt')}
       <textarea data-field="prompt" value={prompt} rows={4} maxLength={CODEX_PELICAN_MAX_PROMPT_LENGTH} disabled={busy} aria-invalid={fieldError === 'prompt'} onChange={(event) => { setPrompt(event.target.value); fieldChanged(); }} />
     </label>
@@ -138,6 +151,7 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
       </button>
     </div>}
     <PelicanReference prompt={prompt} />
+    </>}
     <div className="pelican-fields">
       {!providerMode && <label>{t('pelican.model')}
         <input data-field="model" value={model} maxLength={128} disabled={busy} aria-invalid={fieldError === 'model'} onChange={(event) => { setModel(event.target.value); fieldChanged(); }} />
@@ -156,7 +170,7 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
         {fieldError === 'concurrency' && <span id="pelican-concurrency-error" className="pelican-field-error" role="alert">{t('pelican.error.invalidConcurrency')}</span>}
       </label>
     </div>
-    <p className="pelican-muted">{t('pelican.deliveryHelp')}</p>
+    {!fingerprintRounds && <p className="pelican-muted">{t('pelican.deliveryHelp')}</p>}
     {providerMode ? <PelicanProviderSetup busy={busy} invalid={fieldError === 'providers'} mask={mask} onValidChange={setProvidersValid} onChange={fieldChanged} /> : <>
     <div className="pelican-section-heading"><strong>{t('pelican.accounts')} ({selectedIds.length}/{eligible.length})</strong>
       <button type="button" className="btn btn-secondary" disabled={busy || !filtered.length} onClick={() => {

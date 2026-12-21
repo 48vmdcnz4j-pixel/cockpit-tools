@@ -169,7 +169,7 @@
 .pelican-reference p { margin: 8px 0 0; white-space: pre-line; }
 .pelican-score { margin-top: 8px; padding: 6px; border: 1px solid var(--border-color, #d7dde6); border-radius: 6px; font-size: 11px; overflow-wrap: anywhere; }
 .pelican-score summary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; cursor: pointer; font-weight: 600; }
-.pelican-score ul, .pelican-reference ul { margin: 8px 0 0; padding-left: 18px; }
+.pelican-score ul, .pelican-score ol, .pelican-reference ul { margin: 8px 0 0; padding-left: 18px; }
 .pelican-score li span { display: block; margin-top: 3px; color: var(--text-secondary, #627084); }
 .pelican-score-passed > summary { color: #259467; }
 .pelican-score-failed > summary, .pelican-score-invalid > summary { color: #dc4545; }

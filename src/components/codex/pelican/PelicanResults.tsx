@@ -14,6 +14,7 @@ import { pelicanError } from './pelicanUtils';
 import { pelicanPreviewDocument } from './pelicanPreviewDocument';
 import { PelicanReference } from './PelicanReference';
 import { PelicanScore } from './PelicanScore';
+import { PelicanFingerprint, usePelicanFingerprint } from './PelicanFingerprint';
 import { pelicanAccountContext } from './pelicanSetupModel';
 
 // Kept for existing account-group listeners; results no longer edit account groups.
@@ -64,6 +65,8 @@ function PelicanItem({ batch, item, label }: { batch: CodexPelicanBatch; item: C
   const cellRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
   const error = useModalErrorState();
+  // 等结果进入可视区域、回复加载完再评分，避免一次打开几百条历史时同时计算。
+  const fingerprint = usePelicanFingerprint(batch, item, !!artifact);
   const terminal = item.status !== 'running' && item.status !== 'queued';
   const retryable = ['failed', 'cancelled', 'interrupted'].includes(item.status);
   const elapsed = item.startedAt == null ? 0 : Math.max(0, (item.finishedAt ?? Date.now()) - item.startedAt) / 1000;
@@ -129,7 +132,8 @@ function PelicanItem({ batch, item, label }: { batch: CodexPelicanBatch; item: C
       </>}
     </div>}
     {(html || textReply) && <div className="pelican-cell-caption"><span className={`pelican-status pelican-status-${item.status}`}>{t(`pelican.${item.status}`)}</span><span>{elapsed.toFixed(1)}s</span></div>}
-    <PelicanScore prompt={batch.prompt} reply={artifact?.rawReply} status={item.status} />
+    {batch.fingerprint?.length ? <PelicanFingerprint state={fingerprint} />
+      : <PelicanScore prompt={batch.prompt} reply={artifact?.rawReply} status={item.status} />}
     {(tokenLabel || quotaLabel) && <div className="pelican-cell-usage">
       {tokenLabel && <span>{tokenLabel}</span>}
       {quotaLabel && <span>{quotaLabel}</span>}
@@ -148,7 +152,8 @@ function PelicanItem({ batch, item, label }: { batch: CodexPelicanBatch; item: C
       }}>
         <header className="pelican-detail-header"><h3 id={`pelican-detail-${item.id}`}>{label}</h3><button className="btn btn-secondary" autoFocus onClick={closeDetails}>{t('common.close')}</button></header>
         <div className="pelican-detail-body">
-          <PelicanScore prompt={batch.prompt} reply={artifact?.rawReply} status={item.status} />
+          {batch.fingerprint?.length ? <PelicanFingerprint state={fingerprint} />
+            : <PelicanScore prompt={batch.prompt} reply={artifact?.rawReply} status={item.status} />}
           <div className="pelican-actions pelican-detail-actions">
             {source === 'error' && <span className="pelican-detail-error-label">{t('pelican.viewError')}</span>}
             {source !== 'error' && <button className="btn btn-secondary" disabled={busy || !artifact?.rawReply} onClick={() => { error.clear(); setSource('rawReply'); }}>{t('pelican.rawReply')}</button>}
