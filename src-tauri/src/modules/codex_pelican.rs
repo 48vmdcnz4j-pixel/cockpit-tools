@@ -11,6 +11,9 @@ use tokio::sync::{watch, Notify, Semaphore};
 mod store;
 #[path = "codex_pelican_provider.rs"]
 mod provider;
+#[path = "codex_pelican_fingerprint.rs"]
+mod fingerprint;
+pub use fingerprint::Report as FingerprintReport;
 pub use provider::{ProviderSource, ProviderTarget};
 
 const EVENT: &str = "codex://pelican-progress";
@@ -35,6 +38,9 @@ pub struct StartRequest {
     pub effort: String,
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// 模型指纹检测的轮数（1–3）。有值时题目由后端随机生成，`prompt` 会被忽略。
+    #[serde(default)]
+    pub fingerprint_rounds: Option<usize>,
 }
 
 fn default_concurrency() -> usize {
@@ -64,6 +70,9 @@ pub struct Batch {
     pub delivery_instructions: String,
     pub items: Vec<Item>,
     pub error: Option<String>,
+    /// 模型指纹检测的各轮题目；普通测试为空。旧版本存档没有这个字段，必须可缺省。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fingerprint: Vec<fingerprint::Challenge>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +110,9 @@ pub struct QuotaUsage {
 pub struct Artifact {
     pub raw_reply: String,
     pub html: Option<String>,
+    /// 指纹检测逐轮的完整回复，评分时要和题目一一对应；普通测试和旧存档为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -253,6 +265,18 @@ pub async fn start(app: AppHandle, mut request: StartRequest) -> Result<Batch, S
     if request.account_ids.iter().any(|id| !valid_account_id(id)) {
         return Err("pelican.error.invalidAccount".into());
     }
+    let fingerprint = match request.fingerprint_rounds {
+        Some(rounds) => fingerprint::challenges(rounds)?,
+        None => Vec::new(),
+    };
+    if !fingerprint.is_empty() {
+        // `prompt` 仅用于展示和存档；真正发送时逐轮取 `fingerprint` 里的题目。
+        request.prompt = fingerprint
+            .iter()
+            .map(|challenge| challenge.prompt.as_str())
+            .collect::<Vec<_>>()
+            .join(fingerprint::ROUND_SEPARATOR);
+    }
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 100_000
         || request.model.trim().is_empty()
@@ -280,6 +304,7 @@ pub async fn start(app: AppHandle, mut request: StartRequest) -> Result<Batch, S
         concurrency: request.concurrency,
         transport: if provider_mode { "provider-gateway" } else { "direct-chat" }.into(),
         error: None,
+        fingerprint,
         delivery_instructions: crate::modules::codex_local_access::PELICAN_DELIVERY_INSTRUCTIONS
             .into(),
         items: request
@@ -326,6 +351,9 @@ pub async fn start(app: AppHandle, mut request: StartRequest) -> Result<Batch, S
             return Err("pelican.error.alreadyRunning".into());
         }
         *active = Some(state.clone());
+    }
+    if !batch.fingerprint.is_empty() {
+        tauri::async_runtime::spawn(fingerprint::warm_up());
     }
     tauri::async_runtime::spawn(async move {
         run_batch(state).await;
@@ -393,6 +421,7 @@ pub async fn retry(app: AppHandle, batch_id: String, item_id: String) -> Result<
                         Artifact {
                             raw_reply: String::new(),
                             html: None,
+                            replies: Vec::new(),
                         },
                     )
                     .await?;
@@ -569,6 +598,33 @@ pub async fn artifact(batch_id: String, item_id: String) -> Result<Artifact, Str
     store::artifact(batch_id, item_id).await
 }
 
+/// 给一条已完成的指纹检测结果评分。
+///
+/// 按需计算而不写回存档：评分只读本地回复，下载参考数据失败时用户可以直接重试，
+/// 不会重新消耗账号额度，也不影响测试流程本身。
+pub async fn fingerprint_report(
+    batch_id: String,
+    item_id: String,
+) -> Result<FingerprintReport, String> {
+    let batch = get(batch_id.clone()).await?;
+    let item = batch
+        .items
+        .iter()
+        .find(|item| item.id == item_id)
+        .ok_or("pelican.error.artifactMissing")?;
+    if batch.fingerprint.is_empty() || item.status != "completed" {
+        return Err("pelican.error.invalidRequest".into());
+    }
+    // 供应商模式下每个目标可以选不同模型，不能统一用批次上的模型名。
+    let claimed = item
+        .provider
+        .as_ref()
+        .map_or(&batch.model, |source| &source.target.model)
+        .clone();
+    let artifact = store::artifact(batch_id, item_id).await?;
+    fingerprint::analyze(&batch.fingerprint, artifact.replies, claimed).await
+}
+
 pub async fn cancel(batch_id: String) -> Result<Batch, String> {
     let Some(job) = find_active(&batch_id)? else {
         return get(batch_id).await;
@@ -721,6 +777,7 @@ async fn run_retry(job: Arc<ActiveBatch>, index: usize) {
             Artifact {
                 raw_reply: String::new(),
                 html: None,
+                replies: Vec::new(),
             },
         )
         .await?;
@@ -784,6 +841,76 @@ async fn acquire_or_cancel(
         _ = cancel.changed() => None,
         permit = semaphore.acquire_owned() => permit.ok(),
     }
+}
+
+/// 向一个账号或供应商发送一道题，返回完整回复。
+async fn request_reply(
+    item: &Item,
+    batch: &Batch,
+    prompt: &str,
+    cancel: watch::Receiver<bool>,
+    on_delta: impl Fn(String) + Send + Sync + 'static,
+) -> Result<crate::modules::codex_local_access::PelicanChatOutput, String> {
+    if let Some(source) = &item.provider {
+        let request = provider::request(source, &batch.id, prompt).await?;
+        crate::modules::codex_local_access::run_pelican_provider_chat(
+            request,
+            batch.effort.clone(),
+            cancel,
+            on_delta,
+        )
+        .await
+    } else {
+        crate::modules::codex_local_access::run_pelican_chat(
+            &item.account_id,
+            &batch.model,
+            &batch.effort,
+            prompt,
+            cancel,
+            on_delta,
+        )
+        .await
+    }
+}
+
+/// 依次完成一条结果需要的全部轮次，返回合并后的输出和逐轮回复。
+///
+/// 普通测试只有一轮，行为和原来一致。指纹检测的几轮共用同一个并发名额并串行发送，
+/// 所以轮数再多也不会突破用户设置的并发数。任意一轮失败就整体失败，由用户决定是否重测。
+async fn request_replies(
+    item: &Item,
+    batch: &Batch,
+    cancel: watch::Receiver<bool>,
+    on_delta: impl Fn(String) + Clone + Send + Sync + 'static,
+) -> Result<
+    (
+        crate::modules::codex_local_access::PelicanChatOutput,
+        Vec<String>,
+    ),
+    String,
+> {
+    let Some((first, rest)) = batch.fingerprint.split_first() else {
+        let output = request_reply(item, batch, &batch.prompt, cancel, on_delta).await?;
+        return Ok((output, Vec::new()));
+    };
+    let mut output =
+        request_reply(item, batch, &first.prompt, cancel.clone(), on_delta.clone()).await?;
+    let mut replies = vec![output.reply.clone()];
+    for challenge in rest {
+        // 预览是一段连续文本，换轮时补上分隔，否则前后两轮的数字会连在一起。
+        on_delta(fingerprint::ROUND_SEPARATOR.to_string());
+        let next = request_reply(
+            item,
+            batch,
+            &challenge.prompt,
+            cancel.clone(),
+            on_delta.clone(),
+        )
+        .await?;
+        replies.push(next.reply.clone());
+        output = fingerprint::merge_outputs(output, next);
+    }
+    Ok((output, replies))
 }
 
 async fn run_item(job: Arc<ActiveBatch>, semaphore: Arc<Semaphore>, index: usize, item: Item) {
@@ -851,17 +978,9 @@ async fn run_item(job: Arc<ActiveBatch>, semaphore: Arc<Semaphore>, index: usize
                 let _ = delta_job.update_stream_preview(index, preview);
             }
     };
-    let result = if let Some(source) = &item.provider {
-        match provider::request(source, &batch.id, &batch.prompt).await {
-            Ok(request) => crate::modules::codex_local_access::run_pelican_provider_chat(
-                request, batch.effort.clone(),  cancel.clone(), on_delta,
-            ).await,
-            Err(error) => Err(error),
-        }
-    } else {
-        crate::modules::codex_local_access::run_pelican_chat(
-            &item.account_id, &batch.model, &batch.effort, &batch.prompt, cancel.clone(), on_delta,
-        ).await
+    let (result, replies) = match request_replies(&item, &batch, cancel.clone(), on_delta).await {
+        Ok((output, replies)) => (Ok(output), replies),
+        Err(error) => (Err(error), Vec::new()),
     };
     let result_ok = result.is_ok();
     let uses_official_authorization = result.as_ref().is_ok_and(|output| output.uses_official_authorization);
@@ -892,7 +1011,7 @@ async fn run_item(job: Arc<ActiveBatch>, semaphore: Arc<Semaphore>, index: usize
                 .unwrap_or(true)
         });
     let artifact_result =
-        store::save_artifact(batch.id, item_id.clone(), Artifact { raw_reply, html }).await;
+        store::save_artifact(batch.id, item_id.clone(), Artifact { raw_reply, html, replies }).await;
     if let Err(error) = &artifact_result {
         job.storage_error(error.clone());
     }
