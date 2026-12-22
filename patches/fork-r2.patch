@@ -222,7 +222,7 @@ index 0000000..7711ded
 +- 多人共用一个 ChatGPT 账号可能违反 OpenAI 的使用条款，账号有被限制的风险。
 +- 本项目协议是 CC BY-NC-SA 4.0，只允许非商业使用。
 diff --git a/src-tauri/src/commands/codex_account_commands.rs b/src-tauri/src/commands/codex_account_commands.rs
-index 6c7ddd3..371d993 100644
+index 6c7ddd3..575b29d 100644
 --- a/src-tauri/src/commands/codex_account_commands.rs
 +++ b/src-tauri/src/commands/codex_account_commands.rs
 @@ -2550,11 +2550,68 @@ pub async fn refresh_codex_quotas_batch(
@@ -365,19 +365,19 @@ index 6c7ddd3..371d993 100644
 +    let proxy_url = match proxy_resource {
 +        Some(resource) => {
 +            use crate::modules::codex_proxy_catalog as catalog;
-+            // 与代理管理里“绑定账号”走同样的前置检查：没装内核时先提示安装
-+            crate::modules::codex_proxy_engine_preflight::require().await?;
++            use crate::modules::codex_proxy_engine_preflight as preflight;
 +            // 读取期间不允许该来源被刷新或删除，避免拿到一半新一半旧的内容
 +            let _guard = catalog::SourceGuard::new(resource.source_id.clone())?;
-+            Some(
-+                catalog::snapshot_with_group(
-+                    resource.source_id,
-+                    resource.item_id,
-+                    resource.selections,
-+                    resource.group_id,
-+                )
-+                .await?,
++            let binding = catalog::snapshot_with_group(
++                resource.source_id,
++                resource.item_id,
++                resource.selections,
++                resource.group_id,
 +            )
++            .await?;
++            // 单个 SOCKS5 不需要内核；其他类型没装内核时先提示安装，不要打开窗口后才失败
++            preflight::for_url(&binding, preflight::Usage::Desktop).await?;
++            Some(binding)
 +        }
 +        None => proxy_url,
 +    };
@@ -752,7 +752,7 @@ index ab9355d..668c3ae 100644
      }
      if should_accept_authority_snapshot(account, snapshot) {
 diff --git a/src-tauri/src/modules/codex_account_check.rs b/src-tauri/src/modules/codex_account_check.rs
-index aa0cb2b..cea8386 100644
+index aa0cb2b..33aa38e 100644
 --- a/src-tauri/src/modules/codex_account_check.rs
 +++ b/src-tauri/src/modules/codex_account_check.rs
 @@ -181,14 +181,11 @@ async fn request_remote_account_check(
@@ -763,12 +763,12 @@ index aa0cb2b..cea8386 100644
 -        .get(ACCOUNT_CHECK_URL)
 -        .headers(headers)
 -        .send()
-+    let response = crate::utils::http::send_with_retry(client.get(ACCOUNT_CHECK_URL).headers(headers))
++    let response = crate::modules::codex_proxy_runtime::send_with_retry(&account.id, client.get(ACCOUNT_CHECK_URL).headers(headers))
          .await
          .map_err(|error| CodexAccountCheckError {
              kind: CodexAccountCheckErrorKind::Network,
 -            message: format!("官方账号检查请求失败: {}", error),
-+            message: format!("官方账号检查请求失败: {}", crate::utils::http::describe_send_error(error)),
++            message: format!("官方账号检查请求失败: {}", crate::modules::codex_proxy_runtime::describe_send_error(&account.id, error)),
          })?;
      let status = response.status();
      let body = response
@@ -1347,6 +1347,190 @@ index 09417a4..99d967e 100644
          && !account.is_agent_identity_auth()
          && !account.id.starts_with("codex_grok_")
          && normalize_optional_ref(account.upstream_grok_account_id.as_deref()).is_none()
+diff --git a/src-tauri/src/modules/codex_app_injection_dialog.css b/src-tauri/src/modules/codex_app_injection_dialog.css
+index 0307464..d242b5f 100644
+--- a/src-tauri/src/modules/codex_app_injection_dialog.css
++++ b/src-tauri/src/modules/codex_app_injection_dialog.css
+@@ -163,6 +163,8 @@
+ [data-cockpit-quota-details] .pool-windows :is(small,time){color:var(--cockpit-muted);font-size:9px;font-weight:400}
+ [data-cockpit-quota-details] .pool-windows time{display:block;margin-top:2px;white-space:normal}
+ [data-cockpit-quota-details] .pool-windows small:empty{display:none}
++[data-cockpit-quota-details] .remote-pool{margin-bottom:12px}
++[data-cockpit-quota-details] .remote-pool+.cell-muted{margin:-6px 0 14px}
+ [data-cockpit-quota-details] .badge.pool-ag-tier.pro{background:var(--plan-pro-bg);border-color:var(--plan-pro-border);color:var(--plan-pro-color)}
+ [data-cockpit-quota-details] .badge.pool-ag-tier.ultra{background:var(--plan-ultra-bg);border-color:var(--plan-ultra-border);color:var(--plan-ultra-color)}
+ [data-cockpit-quota-details] .badge.pool-ag-tier.business{background:var(--plan-business-bg);border-color:var(--plan-business-border);color:var(--plan-business-color)}
+diff --git a/src-tauri/src/modules/codex_app_injection_dialog.js b/src-tauri/src/modules/codex_app_injection_dialog.js
+index c69f316..ef3097d 100644
+--- a/src-tauri/src/modules/codex_app_injection_dialog.js
++++ b/src-tauri/src/modules/codex_app_injection_dialog.js
+@@ -553,6 +553,58 @@
+   function updatedStamp({updatedText, updatedTitle}, className) {
+     return updatedText ? '<span class="' + className + '" title="' + esc(updatedTitle || updatedText) + '">' + esc(updatedText) + '</span>' : '';
+   }
++  // 远程号池：把服务端给的各账号配额整理成“5 小时 / 每周”两列。口径与本机号池一致：
++  // 窗口不超过 6 小时算 5 小时，不少于 5 天算每周，其余不归入这两列；周额度用完时
++  // 5 小时额度也用不了；汇总是各账号剩余之和。服务端是旧版本时没有数据，返回 null。
++  function remotePool(remote) {
++    const quotas = remote?.poolQuotas;
++    if (!quotas || !Array.isArray(quotas.accounts)) return null;
++    const totals = {'5h':null, weekly:null};
++    const accounts = quotas.accounts.map(account => {
++      const row = {...account, '5h':null, weekly:null};
++      const quota = account.quota;
++      if (!quota) return row;
++      const windows = [
++        [quota.hourly_window_present, quota.hourly_percentage, quota.hourly_window_minutes ?? 300, quota.hourly_reset_time],
++        [quota.weekly_window_present, quota.weekly_percentage, quota.weekly_window_minutes ?? 10080, quota.weekly_reset_time],
++      ];
++      const exhausted = windows[1][0] !== false && windows[1][1] === 0;
++      for (const [present, value, minutes, reset] of windows) {
++        const period = minutes >= 7200 ? 'weekly' : minutes > 0 && minutes <= 360 ? '5h' : null;
++        if (present === false || !finite(value) || value > 100 || !period || row[period]) continue;
++        const remaining = exhausted ? 0 : value;
++        row[period] = {remaining, reset};
++        totals[period] = (totals[period] ?? 0) + remaining;
++      }
++      return row;
++    });
++    return {accounts, fiveHour:totals['5h'], weekly:totals.weekly, metered:quotas.withoutQuota || 0,
++      hidden:Math.max(0, (quotas.total || 0) - (quotas.withoutQuota || 0) - accounts.length)};
++  }
++  // 远程号池里每个账号一行；没查过配额的显示“—”，不能当成 0%，否则会误以为已经用完。
++  function remotePoolTable(pool, locale) {
++    const moment = seconds => finite(seconds) && seconds > 0 ? new Date(seconds * 1000).toLocaleString(locale,
++      {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false}) : '';
++    const cell = window => {
++      if (!window) return '<td>' + esc(missingLabel) + '</td>';
++      const reset = moment(window.reset);
++      return '<td title="' + esc(reset ? label('nextReset') + ' ' + reset : '') + '">' + quotaPercentage(window.remaining)
++        + (reset ? '<time>' + esc(reset) + '</time>' : '') + '</td>';
++    };
++    const count = (key, value) => value > 0 ? label(key).replace(/\{\{\s*count\s*\}\}/g, String(value)) : '';
++    const notes = [count('remotePoolMore', pool.hidden), count('remotePoolMetered', pool.metered)].filter(Boolean);
++    const rows = pool.accounts.map(account => {
++      const updated = moment(account.updatedAt);
++      const hint = account.label + (updated ? ' · ' + label('remotePoolUpdatedAt').replace(/\{\{\s*time\s*\}\}/g, updated) : '');
++      return '<tr><th scope="row" title="' + esc(hint) + '">' + esc(account.label) + ' ' + badge(account.planType)
++        + (account.needsLogin ? '<span class="cell-muted">' + esc(label('remotePoolNeedsLogin')) + '</span>' : '')
++        + '</th>' + cell(account['5h']) + cell(account.weekly) + '</tr>';
++    }).join('');
++    return (rows ? '<table class="pool-windows remote-pool"><thead><tr><th>' + esc(label('remotePoolTitle')) + '</th><th>' + esc(fiveHourLabel)
++      + '</th><th>' + esc(weeklyLabel) + '</th></tr></thead><tbody>' + rows + '</tbody></table>'
++      : pool.metered ? '' : '<p class="empty-state">' + esc(label('remotePoolEmpty')) + '</p>')
++      + (notes.length ? '<p class="cell-muted">' + esc(notes.join(' · ')) + '</p>' : '');
++  }
+   function quotaContent(root, input) {
+     const {badgeKind:kind,formatMoney,shortProductLabel,locale} = input;
+     if (input.direct) {
+@@ -569,7 +621,9 @@
+     if (remote?.product === 'cockpit-tools') {
+       const budget = remote.budget;
+       const remaining = budget?.remainingMicrousd;
+-      return resourceTable([label('provider'),label('remoteBudget'),label('remoteUsed')], [[
++      const pool = remotePool(remote);
++      return (pool ? remotePoolTable(pool, locale) : '')
++        + resourceTable([label('provider'),label('remoteBudget'),label('remoteUsed')], [[
+         label('remoteGatewayName') + ' · ' + remote.keyLabel,
+         finite(remaining) ? formatMoney(remaining / 1000000, 'USD') : label('remoteUnlimited'),
+         finite(budget?.usedMicrousd) ? formatMoney(budget.usedMicrousd / 1000000, 'USD') : missingLabel,
+@@ -985,5 +1039,5 @@
+       };
+     });
+   }
+-  return {render, place, query, clearDraft, reset, cancel, refresh, dismissPicker, rowSpeed, quotaTone, badge, accountBadge, platformKind, poolFields};
++  return {render, place, query, clearDraft, reset, cancel, refresh, dismissPicker, rowSpeed, quotaTone, badge, accountBadge, platformKind, poolFields, remotePool};
+ })()
+diff --git a/src-tauri/src/modules/codex_app_injection_statusline.js b/src-tauri/src/modules/codex_app_injection_statusline.js
+index 190af2d..5f26a30 100644
+--- a/src-tauri/src/modules/codex_app_injection_statusline.js
++++ b/src-tauri/src/modules/codex_app_injection_statusline.js
+@@ -2,7 +2,7 @@
+ (() => {
+   const root = window.__cockpitCodexInjection || (window.__cockpitCodexInjection = {});
+   const ownSelector = '[data-cockpit-quota-footer], [data-cockpit-quota-details], [data-cockpit-quota-style]';
+-  if (root.statuslineVersion !== 24) {
++  if (root.statuslineVersion !== 25) {
+     root.activity?.remove();
+     root.activity = null;
+     root.observer?.disconnect();
+@@ -28,7 +28,7 @@
+     root.nativeSpeedState = null;
+     root.visibleModelFooter = null;
+     usageDialog.reset(root);
+-    root.statuslineVersion = 24;
++    root.statuslineVersion = 25;
+   }
+   const staleBalanceRoot = window.__cockpitDeepSeekBalance;
+   if (staleBalanceRoot) {
+@@ -339,6 +339,7 @@
+     const cache = cacheMeasurement === null ? missingLabel : formatCachePercent(cacheMeasurement);
+     const averageCache = cache;
+     const fields = [];
++    let remotePoolFields = 0;
+     if (platform) {
+       for (const item of platform.fields) {
+         const hint = [platform.direct.account, item.label, item.value, platform.direct.updatedText].filter(Boolean).join(' · ');
+@@ -347,10 +348,20 @@
+         }));
+       }
+     } else if (remote?.product === 'cockpit-tools') {
++      // 先显示号池账号的真实剩余。“不限额”只表示这个 Key 没设上限，单独显示会让人误以为账号随便用
++      const pool = usageDialog.remotePool(remote);
++      for (const [key, name, percent] of [['five-hour', fiveHourLabel, pool?.fiveHour], ['weekly', weeklyLabel, pool?.weekly]]) {
++        if (Number.isFinite(percent)) {
++          fields.push(metricField(key, name, Math.round(percent) + '%', usageLabels.aggregateHint, { tone: quotaTone(percent) }));
++        }
++      }
++      remotePoolFields = fields.length;
+       const amount = remote.budget?.remainingMicrousd;
+       const value = Number.isFinite(amount) ? formatMoney(amount / 1000000, 'USD') : usageLabels.remoteUnlimited;
+-      fields.push(metricField('remote-budget', usageLabels.remoteBudget, value, usageLabels.remoteBudgetHint,
+-        { unknown: !remote.budget }));
++      if (!remotePoolFields || Number.isFinite(amount)) {
++        fields.push(metricField('remote-budget', usageLabels.remoteBudget, value, usageLabels.remoteBudgetHint,
++          { unknown: !remote.budget }));
++      }
+     } else if (badgeKind === 'workbuddy' || badgeKind === 'antigravity') {
+       // A different platform has not served this turn yet. Use its labelled
+       // pool until a successful scoped response identifies the account.
+@@ -391,7 +402,8 @@
+       field.fill = context.percent ?? '';
+       fields.splice(1, 0, field);
+     }
+-    let quotaFieldCount = platform || antigravityQuota ? 1 : fields.length;
++    // 位置不够时可以先省掉预算，但账号配额必须保留
++    let quotaFieldCount = platform || antigravityQuota ? 1 : remotePoolFields || fields.length;
+     const cacheShort = compactMetric(cache);
+     const sampleTime = rate !== null ? new Date(measured.observedAtMs).toLocaleString() : '';
+     if (rate !== null) fields.push(metricField('speed', '', speedValue, usageLabels.speedHint
+diff --git a/src-tauri/src/modules/codex_app_injection_statusline.rs b/src-tauri/src/modules/codex_app_injection_statusline.rs
+index f3fa82c..c5726f6 100644
+--- a/src-tauri/src/modules/codex_app_injection_statusline.rs
++++ b/src-tauri/src/modules/codex_app_injection_statusline.rs
+@@ -132,6 +132,13 @@ pub(super) fn usage_dialog_labels(locale: &str) -> Value {
+                 ("providerQuotaFailed", "common.shared.quota.queryFailed"),
+                 ("providerQuotaUnavailable", "common.shared.quota.noData"),
+                 ("remoteBudgetHint", "common.apiBudget.hint"),
++                // 远程号池各账号的配额，与账号卡片共用文案
++                ("remotePoolTitle", "codex.remotePool.title"),
++                ("remotePoolUpdatedAt", "codex.remotePool.updatedAt"),
++                ("remotePoolNeedsLogin", "codex.remotePool.needsLogin"),
++                ("remotePoolMore", "codex.remotePool.more"),
++                ("remotePoolMetered", "codex.remotePool.metered"),
++                ("remotePoolEmpty", "codex.remotePool.empty"),
+                 ("speedAdjusted", "codex.apiService.logs.speedAdjusted"),
+                 (
+                     "officialDefaultSpeed",
+@@ -163,7 +170,7 @@ impl StatuslineLocale {
+         }
+         self.locale = locale.to_owned();
+         // Replace a pre-update renderer even if the language stayed the same.
+-        self.renderer_key = format!("footer-client-tools-v8:{locale}");
++        self.renderer_key = format!("footer-client-tools-v9:{locale}");
+         let translate = |key| i18n::translate(locale, key, &[]);
+         self.labels = json!({
+             "accountPoolLabel": translate("settings.general.codexAppUiInjectionPoolLabel"),
 diff --git a/src-tauri/src/modules/codex_local_access_collection.rs b/src-tauri/src/modules/codex_local_access_collection.rs
 index 0e4357b..d6b7548 100644
 --- a/src-tauri/src/modules/codex_local_access_collection.rs
@@ -1362,11 +1546,181 @@ index 0e4357b..d6b7548 100644
      // PENDING / incomplete OAuth: no usable credentials for API service routing.
      if codex_account::is_pending_oauth_account(account)
          || (!account.is_api_key_auth() && !local_access_account_has_oauth_token(account))
+diff --git a/src-tauri/src/modules/codex_local_access_direct_identity.rs b/src-tauri/src/modules/codex_local_access_direct_identity.rs
+index 969bc4f..9015d15 100644
+--- a/src-tauri/src/modules/codex_local_access_direct_identity.rs
++++ b/src-tauri/src/modules/codex_local_access_direct_identity.rs
+@@ -1,7 +1,15 @@
+ // Internal one-shot requests share account installation and transport identity
+ // with the API engines, without starting or reading the global API service.
++//
++// 测智、唤醒这类请求一次要等很久，两次之间代理常把闲着的连接掐断。复用旧连接时，要到
++// 发送那一刻才发现它断了，而这时已经分不清服务器有没有收到，不敢重发，只能报错——多轮
++// 检测“第一轮正常、第二轮中断”就是这样来的。每次用新连接，断线只会出现在连接阶段，
++// 可以放心重试；多花的握手时间和生成时间相比可以忽略。
+ static DIRECT_REQUEST_HOST: std::sync::LazyLock<NativeHostBridge> =
+-    std::sync::LazyLock::new(NativeHostBridge::default);
++    std::sync::LazyLock::new(|| NativeHostBridge {
++        single_use_connections: true,
++        ..NativeHostBridge::default()
++    });
+ 
+ fn direct_codex_request(mut body: Value) -> Result<(Vec<u8>, HashMap<String, String>), String> {
+     let session = uuid::Uuid::now_v7().to_string();
+diff --git a/src-tauri/src/modules/codex_local_access_direct_proxy_tests.rs b/src-tauri/src/modules/codex_local_access_direct_proxy_tests.rs
+new file mode 100644
+index 0000000..7ad59fa
+--- /dev/null
++++ b/src-tauri/src/modules/codex_local_access_direct_proxy_tests.rs
+@@ -0,0 +1,135 @@
++//! 测智、唤醒这类直接请求经账号代理发送的完整链路：
++//! 账号绑定 → 本地入口 → SOCKS5 连接模块 → 代理 → 服务器。只有代理和服务器是假的。
++use super::*;
++use crate::modules::codex_socks_dialer::tests::{proxy, upstream, Mood};
++use std::sync::atomic::AtomicUsize;
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++/// 假的模型服务器：每收到一个完整请求就计数并答复，连接保持打开。
++async fn model_server() -> (u16, Arc<AtomicUsize>) {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    let count = Arc::new(AtomicUsize::new(0));
++    let seen = count.clone();
++    tokio::spawn(async move {
++        while let Ok((mut stream, _)) = listener.accept().await {
++            let seen = seen.clone();
++            tokio::spawn(async move {
++                let mut data = Vec::new();
++                loop {
++                    let mut buffer = [0; 8192];
++                    let size = stream.read(&mut buffer).await.unwrap_or(0);
++                    if size == 0 {
++                        return;
++                    }
++                    data.extend_from_slice(&buffer[..size]);
++                    let text = String::from_utf8_lossy(&data).to_string();
++                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
++                    let length = head
++                        .lines()
++                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
++                        .unwrap_or(0);
++                    if body.len() < length {
++                        continue;
++                    }
++                    seen.fetch_add(1, Ordering::SeqCst);
++                    data.clear();
++                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
++                }
++            });
++        }
++    });
++    (port, count)
++}
++
++/// 建一个绑定了指定代理的账号并保存，请求时会从磁盘重新读取绑定。
++fn bound_account(id: &str, proxy_url: String) -> CodexAccount {
++    let tokens = crate::models::codex::CodexTokens {
++        id_token: "id".into(),
++        access_token: "access".into(),
++        refresh_token: None,
++    };
++    let mut account = CodexAccount::new(id.into(), format!("{id}@example.test"), tokens);
++    account.egress_proxy_url = Some(proxy_url);
++    codex_account::save_account(&account).unwrap();
++    account
++}
++
++/// 按测智的方式发一轮：要求“不重试”，返回答复或错误说明。
++async fn round(account: &CodexAccount, port: u16) -> Result<String, String> {
++    let timeouts = CodexLocalAccessTimeouts { upstream_send_retry_attempts: 0, ..Default::default() };
++    let (body, headers) = build_pelican_request("gpt-5", "low", "hi", &account.id).unwrap();
++    send_upstream_request_with_authorization_url(
++        "POST",
++        &format!("http://127.0.0.1:{port}/backend-api/codex/responses"),
++        "/responses",
++        &headers,
++        &body,
++        account,
++        "Bearer access",
++        None,
++        Duration::from_secs(20),
++        &timeouts,
++        CodexLocalAccessImageGenerationMode::Disabled,
++        CodexLocalAccessRequestKind::Text,
++    )
++    .await?
++    .text()
++    .await
++    .map_err(|error| error.to_string())
++}
++
++/// 三轮检测：代理在两轮之间掐断连接、偶尔握手失败，都不能让后面的轮次中断，也不能重复生成。
++#[tokio::test(flavor = "multi_thread")]
++async fn three_rounds_survive_a_proxy_that_drops_connections() {
++    let Some(_root) = isolated_owner_test_dir(concat!(
++        module_path!(), "::three_rounds_survive_a_proxy_that_drops_connections"
++    )) else { return };
++    let (port, generated) = model_server().await;
++    let cutting = || Mood { forward: true, cut_after_reply: true, ..Default::default() };
++
++    // 先重现原来的问题：沿用上一轮的连接，第二轮就断，而且已经不能判断服务器有没有收到
++    let server = proxy(cutting()).await;
++    let reused = reqwest::Client::builder()
++        .no_proxy()
++        .proxy(reqwest::Proxy::all(upstream(server.port, "p@ss:1").to_url()).unwrap())
++        .build()
++        .unwrap();
++    let url = format!("http://127.0.0.1:{port}/");
++    assert_eq!(reused.post(&url).body("1").send().await.unwrap().text().await.unwrap(), "ok");
++    let error = reused.post(&url).body("2").send().await.unwrap_err();
++    assert!(error.is_request() && !error.is_connect(), "{error:?}");
++    assert_eq!(generated.swap(0, Ordering::SeqCst), 1);
++
++    // 同样的代理，再加上一开始两次握手失败：三轮都要成功
++    let server = proxy(Mood { drop_dials: AtomicUsize::new(2), ..cutting() }).await;
++    let account = bound_account("rounds", upstream(server.port, "p@ss:1").to_url());
++    for index in 1..=3 {
++        assert_eq!(round(&account, port).await.as_deref(), Ok("ok"), "第 {index} 轮");
++    }
++    // 每轮只生成一次，没有多扣额度
++    assert_eq!(generated.load(Ordering::SeqCst), 3);
++}
++
++/// 失败时说明具体原因；密码错误只登录一次，外层不再跟着重试。
++#[tokio::test(flavor = "multi_thread")]
++async fn failures_name_the_reason_and_do_not_hammer_the_proxy() {
++    let Some(_root) = isolated_owner_test_dir(concat!(
++        module_path!(), "::failures_name_the_reason_and_do_not_hammer_the_proxy"
++    )) else { return };
++    let (port, generated) = model_server().await;
++    let server = proxy(Mood::default()).await;
++    let account = bound_account("wrong", upstream(server.port, "wrong").to_url());
++    let error = round(&account, port).await.unwrap_err();
++    assert!(error.ends_with("error sending request [connect]: PROXY_AUTH_FAILED"), "{error}");
++    assert_eq!(server.dials.load(Ordering::SeqCst), 1);
++
++    let down = proxy(Mood { drop_dials: AtomicUsize::new(usize::MAX), ..Default::default() }).await;
++    let account = bound_account("down", upstream(down.port, "p@ss:1").to_url());
++    let error = round(&account, port).await.unwrap_err();
++    assert!(error.ends_with("error sending request [connect]: PROXY_CONNECT_FAILED"), "{error}");
++    assert_eq!(down.dials.load(Ordering::SeqCst), 3);
++    // 错误里不能带出代理地址和密码
++    assert!(!error.contains("127.0.0.1") && !error.contains("p%40ss"), "{error}");
++    assert_eq!(generated.load(Ordering::SeqCst), 0);
++}
 diff --git a/src-tauri/src/modules/codex_local_access_foundation.rs b/src-tauri/src/modules/codex_local_access_foundation.rs
-index c0f628c..58a6d05 100644
+index c0f628c..bb39a20 100644
 --- a/src-tauri/src/modules/codex_local_access_foundation.rs
 +++ b/src-tauri/src/modules/codex_local_access_foundation.rs
-@@ -1683,7 +1683,9 @@ fn build_upstream_http_client(signature: &UpstreamHttpClientSignature) -> Result
+@@ -52,7 +52,6 @@ use sha1::{Digest, Sha1};
+ use sha2::Sha256;
+ use std::borrow::Cow;
+ use std::collections::{HashMap, HashSet};
+-use std::error::Error as StdError;
+ use std::fs;
+ use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
+ use std::path::{Path, PathBuf};
+@@ -1683,7 +1682,9 @@ fn build_upstream_http_client(signature: &UpstreamHttpClientSignature) -> Result
      ));
  
      if let Some(proxy_url) = signature.proxy_url.as_deref() {
@@ -1377,6 +1731,77 @@ index c0f628c..58a6d05 100644
          builder = builder.proxy(proxy);
      }
  
+diff --git a/src-tauri/src/modules/codex_local_access_http.rs b/src-tauri/src/modules/codex_local_access_http.rs
+index c4524b1..439f23c 100644
+--- a/src-tauri/src/modules/codex_local_access_http.rs
++++ b/src-tauri/src/modules/codex_local_access_http.rs
+@@ -2080,27 +2080,18 @@ async fn force_refresh_gateway_account(
+     Ok(account)
+ }
+ 
++/// 请求内容还没发出去就失败时，最多再试几次。
++const UNSENT_RETRY_ATTEMPTS: usize = 2;
++
+ fn should_retry_upstream_send_error(error: &reqwest::Error) -> bool {
+     error.is_timeout() || error.is_connect() || error.is_request()
+ }
+ 
+-fn format_reqwest_error_chain(error: &reqwest::Error) -> String {
+-    let mut parts = vec![error.to_string()];
+-    let mut source = StdError::source(error);
+-    while let Some(err) = source {
+-        let detail = err.to_string();
+-        if !detail.trim().is_empty() && parts.last().map(|item| item != &detail).unwrap_or(true) {
+-            parts.push(detail);
+-        }
+-        source = StdError::source(err);
+-    }
+-    parts.join(" | caused by: ")
+-}
+-
+-fn format_upstream_network_error(error: &reqwest::Error) -> String {
++/// 发送失败的说明。结尾的技术细节带有失败类型和具体原因，界面按它显示各语言的提示。
++fn format_upstream_network_error(account: &CodexAccount, error: reqwest::Error) -> String {
+     format!(
+         "Codex 上游网络或代理不可用，未能连接到所选账号的上游服务。请检查网络、代理配置以及账号 Base URL 可访问性。技术细节: {}",
+-        format_reqwest_error_chain(error)
++        crate::modules::codex_proxy_runtime::describe_send_error(&account.id, error)
+     )
+ }
+ 
+@@ -2270,7 +2261,10 @@ async fn send_upstream_request_with_authorization_url(
+     ))
+     .await?;
+     let max_send_retries = timeouts.upstream_send_retry_attempts as usize;
+-    for retry_attempt in 0..=max_send_retries {
++    // 连接阶段就失败时，请求内容还没发出去，重试不会重复生成、不会多扣额度，
++    // 所以即使调用方要求“不重试”（例如测智），这种情况也再试几次
++    let max_attempts = max_send_retries.max(UNSENT_RETRY_ATTEMPTS);
++    for retry_attempt in 0..=max_attempts {
+         let mut request = client.request(method.clone(), url);
+ 
+         let session_id =
+@@ -2331,10 +2325,17 @@ async fn send_upstream_request_with_authorization_url(
+         match Box::pin(request.send()).await {
+             Ok(response) => return Ok(response),
+             Err(error) => {
+-                let should_retry =
+-                    retry_attempt < max_send_retries && should_retry_upstream_send_error(&error);
++                // 等满时限的不算：再等一轮只会让用户等更久。本地入口已经明确说连不上的也不算：
++                // 它自己重试过了，再试次数会相乘，密码错误时还会反复去撞代理商的登录
++                let unsent = error.is_connect()
++                    && !error.is_timeout()
++                    && crate::modules::codex_proxy_desktop_router::recent_failure(&account.id)
++                        .is_none();
++                let should_retry = (unsent && retry_attempt < max_attempts)
++                    || (retry_attempt < max_send_retries
++                        && should_retry_upstream_send_error(&error));
+                 if !should_retry {
+-                    return Err(format_upstream_network_error(&error));
++                    return Err(format_upstream_network_error(account, error));
+                 }
+                 tokio::time::sleep(backoff_retry_delay(
+                     retry_attempt + 1,
 diff --git a/src-tauri/src/modules/codex_local_access_named_pools.rs b/src-tauri/src/modules/codex_local_access_named_pools.rs
 index 052c36f..374d94f 100644
 --- a/src-tauri/src/modules/codex_local_access_named_pools.rs
@@ -1418,10 +1843,43 @@ index 052c36f..374d94f 100644
 +    .await
 +    .map(|_| ())
 +}
+diff --git a/src-tauri/src/modules/codex_local_access_native.rs b/src-tauri/src/modules/codex_local_access_native.rs
+index 096c970..d177e3f 100644
+--- a/src-tauri/src/modules/codex_local_access_native.rs
++++ b/src-tauri/src/modules/codex_local_access_native.rs
+@@ -199,6 +199,8 @@ fn native_validate_chatgpt_plan_mode(
+ 
+ #[derive(Default)]
+ struct NativeHostBridge {
++    /// 为真时每个请求都用新连接，不复用上一次的。见 `DIRECT_REQUEST_HOST`
++    single_use_connections: bool,
+     collection_override: Option<CodexLocalAccessCollection>,
+     profile_dir: Option<PathBuf>,
+     account_overrides: HashMap<String, CodexAccount>,
+diff --git a/src-tauri/src/modules/codex_local_access_native_owner_quota_tests.rs b/src-tauri/src/modules/codex_local_access_native_owner_quota_tests.rs
+index 0cfc093..4584bcf 100644
+--- a/src-tauri/src/modules/codex_local_access_native_owner_quota_tests.rs
++++ b/src-tauri/src/modules/codex_local_access_native_owner_quota_tests.rs
+@@ -2406,3 +2406,6 @@ async fn astra_audio_rejected_candidate_keeps_cursor_and_session_until_accepted(
+     assert_eq!(host.bindings.lock().await.entries[key.as_str()].account, "pool-b");
+     assert_eq!(host.routing_cursors.lock().unwrap().len(), 1);
+ }
++
++#[path = "codex_local_access_direct_proxy_tests.rs"]
++mod direct_proxy_tests;
 diff --git a/src-tauri/src/modules/codex_local_access_native_transport.rs b/src-tauri/src/modules/codex_local_access_native_transport.rs
-index 23f3e69..1952501 100644
+index 23f3e69..d8a8e82 100644
 --- a/src-tauri/src/modules/codex_local_access_native_transport.rs
 +++ b/src-tauri/src/modules/codex_local_access_native_transport.rs
+@@ -360,7 +360,7 @@ async fn native_http_client(
+             axum::http::header::ACCEPT_ENCODING,
+             axum::http::HeaderValue::from_static("gzip, deflate, br, zstd"),
+         )]))
+-        .pool_max_idle_per_host(8)
++        .pool_max_idle_per_host(if host.single_use_connections { 0 } else { 8 })
+         .no_proxy();
+         // The current reqwest matcher checks '*' only for domain names, not IPs.
+         // An inherited wildcard excludes every target, so keep the proxy list empty.
 @@ -369,7 +369,7 @@ async fn native_http_client(
              let normalized = crate::modules::codex_account_proxy::normalize_direct_proxy(proxy)
                  .map_err(|_| native_error(503, "proxy_unavailable", "Upstream proxy is invalid"))?;
@@ -1431,6 +1889,33 @@ index 23f3e69..1952501 100644
                      .map_err(|_| native_error(503, "proxy_unavailable", "Upstream proxy is invalid"))?
                      .no_proxy(reqwest::NoProxy::from_string(&no_proxy)),
              );
+diff --git a/src-tauri/src/modules/codex_local_access_official_background.rs b/src-tauri/src/modules/codex_local_access_official_background.rs
+index 88471f8..44a396a 100644
+--- a/src-tauri/src/modules/codex_local_access_official_background.rs
++++ b/src-tauri/src/modules/codex_local_access_official_background.rs
+@@ -155,14 +155,16 @@ async fn run_official_background_chat(
+         });
+         // Send once. A failed/uncertain generation must never be replayed using
+         // the original credential, another model, or another account.
++        // send_with_retry 对 POST 只在连接阶段失败、内容还没发出时重发，不违反上面的约束
+         let response = timeout(
+             PELICAN_IDLE_TIMEOUT,
+-            client
+-                .post(url)
+-                .bearer_auth(&token)
+-                .header(ACCEPT, "text/event-stream")
+-                .json(&body)
+-                .send(),
++            crate::utils::http::send_with_retry(
++                client
++                    .post(url)
++                    .bearer_auth(&token)
++                    .header(ACCEPT, "text/event-stream")
++                    .json(&body),
++            ),
+         )
+         .await
+         .map_err(|_| "CHATGPT_PLAN_TIMEOUT")?
 diff --git a/src-tauri/src/modules/codex_local_access_remote_protocol.rs b/src-tauri/src/modules/codex_local_access_remote_protocol.rs
 index 2ef1d28..fb457ea 100644
 --- a/src-tauri/src/modules/codex_local_access_remote_protocol.rs
@@ -1480,7 +1965,7 @@ index 8fc7ae9..36226fc 100644
      addr.is_private()
  }
 diff --git a/src-tauri/src/modules/codex_oauth.rs b/src-tauri/src/modules/codex_oauth.rs
-index ccad472..e65034d 100644
+index ccad472..7713243 100644
 --- a/src-tauri/src/modules/codex_oauth.rs
 +++ b/src-tauri/src/modules/codex_oauth.rs
 @@ -139,12 +139,68 @@ struct PendingOAuthProxy {
@@ -1607,7 +2092,7 @@ index ccad472..e65034d 100644
 +    explicit: bool,
 +) -> Result<PendingOAuthProxy, String> {
      let raw_url = crate::modules::codex_proxy_runtime::normalize_binding(&input)?;
-+    if let Some(upstream) = crate::modules::codex_oauth_relay::Upstream::parse(&raw_url) {
++    if let Some(upstream) = crate::modules::codex_socks_dialer::Upstream::parse(&raw_url) {
 +        let relay = crate::modules::codex_oauth_relay::Relay::start(upstream).await?;
 +        return Ok(with_tunnel(login_id, raw_url, explicit, LocalTunnel::Relay(relay)));
 +    }
@@ -2250,7 +2735,7 @@ index ccad472..e65034d 100644
      })
  }
  
-@@ -2298,13 +2663,13 @@ pub async fn refresh_access_token_with_account_proxy(
+@@ -2298,15 +2663,28 @@ pub async fn refresh_access_token_with_account_proxy(
  
      logger::log_info("Codex Token 刷新中...");
  
@@ -2261,314 +2746,66 @@ index ccad472..e65034d 100644
 -            "refresh_token": refresh_token,
 -        }))
 -        .send()
+-        .await
+-        .map_err(|e| super::oauth::format_refresh_transport_error("Token 刷新请求失败", e))?;
 +    let request = apply_codex_auth_identity_headers(client.post(TOKEN_ENDPOINT)).json(&serde_json::json!({
 +        "client_id": CLIENT_ID,
 +        "grant_type": "refresh_token",
 +        "refresh_token": refresh_token,
 +    }));
 +    // refresh_token 重复使用会失效；这里只在请求尚未发出时重试
-+    let response = crate::utils::http::send_with_retry(request)
-         .await
-         .map_err(|e| super::oauth::format_refresh_transport_error("Token 刷新请求失败", e))?;
++    let response = match account {
++        Some(account) => {
++            crate::modules::codex_proxy_runtime::send_with_retry(&account.id, request).await
++        }
++        None => crate::utils::http::send_with_retry(request).await,
++    };
++    let response = response
++        .map_err(|e| match account {
++            // 连不上时带上代理的具体原因；前缀不能变，刷新逻辑靠它识别“临时故障，稍后再试”
++            Some(account) if e.is_connect() => format!(
++                "Token 刷新请求失败: {} {}",
++                super::oauth::REFRESH_TRANSPORT_ERROR_PREFIX,
++                crate::modules::codex_proxy_runtime::describe_send_error(&account.id, e),
++            ),
++            _ => super::oauth::format_refresh_transport_error("Token 刷新请求失败", e),
++        })?;
  
+     let status = response.status();
+     let body = response
 diff --git a/src-tauri/src/modules/codex_oauth_relay.rs b/src-tauri/src/modules/codex_oauth_relay.rs
 new file mode 100644
-index 0000000..04762e7
+index 0000000..6ca75b7
 --- /dev/null
 +++ b/src-tauri/src/modules/codex_oauth_relay.rs
-@@ -0,0 +1,551 @@
+@@ -0,0 +1,183 @@
 +//! 授权登录用的本地中转：浏览器 → 127.0.0.1 → 用户的 SOCKS5 代理。
 +//!
-+//! 为什么不直接用代理内核：每开一个新连接都要和 SOCKS5 来回四次（连接、协商、认证、建隧道），
-+//! 代理延迟 200 毫秒时就是 0.8 秒，而登录页要开二三十个连接，页面会白屏很久。
-+//! 前三步与目标网站无关，可以提前做好存着，浏览器要用时只差最后一步。
++//! 浏览器不支持带密码的 SOCKS5，所以要在本机放一个不带密码的入口。登录页要同时开
++//! 二三十个连接，这里准备的备用连接也比普通请求多；连接本身由 `codex_socks_dialer` 负责。
 +//! 实测同一个代理：首字节从 1.9 秒降到 0.85 秒，整页加载从 10 秒降到 7 秒。
 +//!
-+//! 输入：用户选择的代理（直连链接，或代理管理里的单个 SOCKS5 节点）。
++//! 输入：用户选择的 SOCKS5 代理。
 +//! 输出：一个不带密码的本机 HTTP 代理地址，浏览器和换取令牌的请求都用它。
 +//!
-+//! 约束：
-+//! - 任何情况下都不直连目标，代理不通就报错，绝不暴露真实网络。
-+//! - 只监听本机；目标域名交给代理解析，本机不查 DNS。
-+//! - 代理地址和密码不写日志，也不出现在错误信息里。
-+use std::{
-+    collections::VecDeque,
-+    sync::{
-+        atomic::{AtomicBool, Ordering},
-+        Arc, Mutex,
-+    },
-+    time::{Duration, Instant},
-+};
++//! 约束：只监听本机；代理不通就报错，绝不直连。
++use std::{sync::Arc, time::Duration};
 +
 +use tokio::{
 +    io::{AsyncReadExt, AsyncWriteExt},
 +    net::{TcpListener, TcpStream},
-+    sync::{Notify, Semaphore},
++    sync::Semaphore,
 +    task::{JoinHandle, JoinSet},
 +};
 +
++use super::codex_socks_dialer::{Pool, Upstream};
++
 +/// 备用连接数量。登录页第一波大约同时开这么多连接；再多容易触发代理商的并发限制
 +const POOL_SIZE: usize = 8;
-+/// 备用连接最多放多久。很多代理会主动断开空闲连接，放太久拿到的多半是断的
-+const MAX_IDLE: Duration = Duration::from_secs(25);
-+/// 多久没有新请求就不再补充备用连接，避免用户停在登录页时一直白白重连
-+const QUIET_AFTER: Duration = Duration::from_secs(40);
-+/// 与代理完成连接和认证的时限
-+const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
-+/// 代理连接目标网站的时限
-+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 +/// 同时处理的浏览器连接上限
 +const MAX_CONNECTIONS: usize = 128;
 +/// 浏览器请求头的大小上限
 +const MAX_HEAD: usize = 16 * 1024;
-+
-+/// 上游 SOCKS5 代理。含密码，不实现 `Debug`，防止被顺手打进日志。
-+#[derive(Clone, PartialEq, Eq)]
-+pub struct Upstream {
-+    host: String,
-+    port: u16,
-+    /// （用户名，密码）；没有则不认证
-+    auth: Option<(String, String)>,
-+}
-+
-+impl Upstream {
-+    /// 从用户选择的代理里识别出“单个普通 SOCKS5”；其他类型返回空，交给代理内核处理。
-+    pub fn parse(raw: &str) -> Option<Self> {
-+        use super::codex_proxy_catalog_binding as binding;
-+        if raw.starts_with(binding::PREFIX) {
-+            let mut outbounds = binding::outbounds(raw).ok()?.into_iter();
-+            // 有多个出站说明是代理组或带前置代理，必须由内核处理
-+            return match (outbounds.next(), outbounds.next()) {
-+                (Some(outbound), None) => Self::from_node(outbound.get("proxy")?),
-+                _ => None,
-+            };
-+        }
-+        let url = url::Url::parse(raw).ok()?;
-+        if !matches!(url.scheme(), "socks5" | "socks5h") {
-+            return None;
-+        }
-+        let decode = |text: &str| urlencoding::decode(text).ok().map(|text| text.into_owned());
-+        let auth = if url.username().is_empty() {
-+            None
-+        } else {
-+            Some((decode(url.username())?, decode(url.password().unwrap_or_default())?))
-+        };
-+        Self::new(url.host_str()?, url.port()?, auth)
-+    }
-+
-+    /// 从代理管理的节点内容识别。
-+    fn from_node(node: &serde_json::Value) -> Option<Self> {
-+        let plain = node["type"] == "socks5"
-+            && node["tls"] != true
-+            && node["dialer-proxy"].as_str().is_none_or(str::is_empty)
-+            // 指定了网卡等特殊出站方式的，只有内核支持
-+            && node["interface-name"].is_null()
-+            && node["routing-mark"].is_null();
-+        if !plain {
-+            return None;
-+        }
-+        let user = node["username"].as_str().filter(|user| !user.is_empty());
-+        let auth = user.map(|user| (user.into(), node["password"].as_str().unwrap_or_default().into()));
-+        Self::new(node["server"].as_str()?, u16::try_from(node["port"].as_u64()?).ok()?, auth)
-+    }
-+
-+    /// 校验并构造。协议规定用户名和密码各不超过 255 字节，且用户名不能为空。
-+    fn new(host: &str, port: u16, auth: Option<(String, String)>) -> Option<Self> {
-+        let host = host.trim_start_matches('[').trim_end_matches(']');
-+        let valid = !host.is_empty()
-+            && port != 0
-+            && auth.as_ref().is_none_or(|(user, password)| {
-+                (1..=255).contains(&user.len()) && password.len() <= 255
-+            });
-+        valid.then(|| Self { host: host.into(), port, auth })
-+    }
-+
-+    /// 与代理完成连接、协商和认证，停在“还没指定目标”的状态。
-+    ///
-+    /// `pipelined` 为真时把协商和认证一次发出，少等一个来回。我们只声明一种认证方式，
-+    /// 服务器没有别的选择，所以不必等它答复；个别代理不接受时由调用方改回逐步发送。
-+    async fn dial(&self, pipelined: bool) -> Result<TcpStream, String> {
-+        tokio::time::timeout(DIAL_TIMEOUT, self.handshake(pipelined))
-+            .await
-+            .map_err(|_| "PROXY_CONNECT_FAILED")?
-+    }
-+
-+    /// `dial` 的主体，不含时限。
-+    async fn handshake(&self, pipelined: bool) -> Result<TcpStream, String> {
-+        let failed = |_: std::io::Error| "PROXY_CONNECT_FAILED".to_string();
-+        let mut stream = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(failed)?;
-+        // 都是很小的包，攒着不发会平白多等几十毫秒
-+        let _ = stream.set_nodelay(true);
-+        let method = if self.auth.is_some() { 2 } else { 0 };
-+        let greeting = [5, 1, method];
-+        let login = self.auth.as_ref().map(|(user, password)| {
-+            let mut bytes = vec![1, user.len() as u8];
-+            bytes.extend_from_slice(user.as_bytes());
-+            bytes.push(password.len() as u8);
-+            bytes.extend_from_slice(password.as_bytes());
-+            bytes
-+        });
-+        let mut reply = [0; 2];
-+        match &login {
-+            Some(login) if pipelined => {
-+                stream.write_all(&[&greeting[..], login].concat()).await.map_err(failed)?;
-+                stream.read_exact(&mut reply).await.map_err(failed)?;
-+            }
-+            _ => {
-+                stream.write_all(&greeting).await.map_err(failed)?;
-+                stream.read_exact(&mut reply).await.map_err(failed)?;
-+            }
-+        }
-+        if reply != [5, method] {
-+            // 代理要求别的认证方式，多半是漏填或多填了账号密码
-+            return Err("PROXY_AUTH_FAILED".into());
-+        }
-+        if let Some(login) = &login {
-+            if !pipelined {
-+                stream.write_all(login).await.map_err(failed)?;
-+            }
-+            stream.read_exact(&mut reply).await.map_err(failed)?;
-+            if reply[1] != 0 {
-+                return Err("PROXY_AUTH_FAILED".into());
-+            }
-+        }
-+        Ok(stream)
-+    }
-+}
-+
-+/// 指定目标失败的两种原因，处理方式不同。
-+enum OpenError {
-+    /// 连接已经断了，换一条再试
-+    Stale,
-+    /// 代理明确答复连不上目标，再试也一样
-+    Refused,
-+}
-+
-+/// 在已认证的连接上指定目标网站。
-+async fn open(stream: &mut TcpStream, host: &str, port: u16) -> Result<(), OpenError> {
-+    let mut request = vec![5, 1, 0];
-+    match host.parse::<std::net::IpAddr>() {
-+        Ok(std::net::IpAddr::V4(ip)) => {
-+            request.push(1);
-+            request.extend_from_slice(&ip.octets());
-+        }
-+        Ok(std::net::IpAddr::V6(ip)) => {
-+            request.push(4);
-+            request.extend_from_slice(&ip.octets());
-+        }
-+        // 域名原样交给代理解析：本机查 DNS 会暴露要访问的网站，结果也可能被污染
-+        Err(_) => {
-+            request.extend_from_slice(&[3, u8::try_from(host.len()).map_err(|_| OpenError::Refused)?]);
-+            request.extend_from_slice(host.as_bytes());
-+        }
-+    }
-+    request.extend_from_slice(&port.to_be_bytes());
-+    let exchange = async {
-+        stream.write_all(&request).await?;
-+        let mut head = [0; 4];
-+        stream.read_exact(&mut head).await?;
-+        // 答复里带的地址用不到，但必须读完，否则会混进网页数据
-+        let rest = match head[3] {
-+            1 => 6,
-+            4 => 18,
-+            _ => stream.read_u8().await? as usize + 2,
-+        };
-+        stream.read_exact(&mut vec![0; rest]).await?;
-+        Ok::<_, std::io::Error>(head[1])
-+    };
-+    match tokio::time::timeout(CONNECT_TIMEOUT, exchange).await {
-+        Ok(Ok(0)) => Ok(()),
-+        Ok(Ok(_)) | Err(_) => Err(OpenError::Refused),
-+        Ok(Err(_)) => Err(OpenError::Stale),
-+    }
-+}
-+
-+/// 中转的共享状态。
-+struct Shared {
-+    upstream: Upstream,
-+    /// 已认证的备用连接及其建立时间，先进先出
-+    pool: Mutex<VecDeque<(TcpStream, Instant)>>,
-+    /// 代理是否接受“协商和认证一次发出”
-+    pipelined: AtomicBool,
-+    last_used: Mutex<Instant>,
-+    /// 取走备用连接后唤醒补充任务
-+    refill: Notify,
-+}
-+
-+/// 取锁；持锁期间只做简单的队列操作，不会出现中间状态。
-+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-+    mutex.lock().unwrap_or_else(|error| error.into_inner())
-+}
-+
-+impl Shared {
-+    /// 新建一条已认证的连接；一次发出不被接受时，改回逐步发送并记住。
-+    async fn dial(&self) -> Result<TcpStream, String> {
-+        if self.pipelined.load(Ordering::Relaxed) {
-+            match self.upstream.dial(true).await {
-+                Ok(stream) => return Ok(stream),
-+                Err(_) => {
-+                    let stream = self.upstream.dial(false).await?;
-+                    // 逐步发送成功，才说明问题出在“一次发出”，而不是代理本身不通
-+                    self.pipelined.store(false, Ordering::Relaxed);
-+                    return Ok(stream);
-+                }
-+            }
-+        }
-+        self.upstream.dial(false).await
-+    }
-+
-+    /// 取一条还新鲜的备用连接。
-+    fn take(&self) -> Option<TcpStream> {
-+        *lock(&self.last_used) = Instant::now();
-+        let mut pool = lock(&self.pool);
-+        pool.retain(|(_, since)| since.elapsed() < MAX_IDLE);
-+        let stream = pool.pop_front().map(|(stream, _)| stream);
-+        drop(pool);
-+        self.refill.notify_one();
-+        stream
-+    }
-+
-+    /// 建立到目标网站的隧道。备用连接可能已被代理断开，断了就换；最后用新连接再试一次。
-+    async fn tunnel(&self, host: &str, port: u16) -> Option<TcpStream> {
-+        while let Some(mut stream) = self.take() {
-+            match open(&mut stream, host, port).await {
-+                Ok(()) => return Some(stream),
-+                Err(OpenError::Refused) => return None,
-+                Err(OpenError::Stale) => {}
-+            }
-+        }
-+        let mut stream = self.dial().await.ok()?;
-+        open(&mut stream, host, port).await.ok().map(|()| stream)
-+    }
-+
-+    /// 持续补充备用连接；一段时间没有请求就停下，有新请求再继续。
-+    async fn keep_filled(&self) {
-+        loop {
-+            let missing = {
-+                let mut pool = lock(&self.pool);
-+                pool.retain(|(_, since)| since.elapsed() < MAX_IDLE);
-+                POOL_SIZE.saturating_sub(pool.len())
-+            };
-+            let active = lock(&self.last_used).elapsed() < QUIET_AFTER;
-+            let mut healthy = true;
-+            if active && missing > 0 {
-+                for result in futures_util::future::join_all((0..missing).map(|_| self.dial())).await {
-+                    match result {
-+                        Ok(stream) => lock(&self.pool).push_back((stream, Instant::now())),
-+                        Err(_) => healthy = false,
-+                    }
-+                }
-+            }
-+            if healthy {
-+                // 没人取用时，也要定期醒来换掉放太久的
-+                let _ = tokio::time::timeout(Duration::from_secs(2), self.refill.notified()).await;
-+            } else {
-+                // 代理正在出错，稍等再试，不要猛连
-+                tokio::time::sleep(Duration::from_secs(2)).await;
-+            }
-+        }
-+    }
-+}
 +
 +/// 读取浏览器的请求头，返回 CONNECT 的目标；不是 CONNECT 或格式不对时返回空。
 +async fn read_target(client: &mut TcpStream) -> Option<(String, u16)> {
@@ -2591,14 +2828,14 @@ index 0000000..04762e7
 +}
 +
 +/// 处理浏览器的一个连接。登录全程是 HTTPS，所以只支持 CONNECT。
-+async fn serve(shared: Arc<Shared>, mut client: TcpStream) {
++async fn serve(pool: Arc<Pool>, mut client: TcpStream) {
 +    let _ = client.set_nodelay(true);
 +    let head = tokio::time::timeout(Duration::from_secs(15), read_target(&mut client)).await;
 +    let Ok(Some((host, port))) = head else {
 +        let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n").await;
 +        return;
 +    };
-+    let Some(mut upstream) = shared.tunnel(&host, port).await else {
++    let Ok(mut upstream) = pool.tunnel(&host, port).await else {
 +        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
 +        return;
 +    };
@@ -2611,33 +2848,23 @@ index 0000000..04762e7
 +pub struct Relay {
 +    url: String,
 +    accept: JoinHandle<()>,
-+    fill: JoinHandle<()>,
 +}
 +
 +impl Drop for Relay {
-+    /// 中止监听任务会连带结束它持有的全部连接任务。
++    /// 中止监听任务会连带结束它持有的全部连接任务和连接池。
 +    fn drop(&mut self) {
 +        self.accept.abort();
-+        self.fill.abort();
 +    }
 +}
 +
 +impl Relay {
 +    /// 先确认代理可用再开始监听：账号密码错误要当场告诉用户，而不是让他对着白屏等。
 +    pub async fn start(upstream: Upstream) -> Result<Self, String> {
-+        let first = upstream.dial(false).await?;
++        let pool = Pool::new(upstream, POOL_SIZE);
++        pool.verify().await?;
 +        let listener =
 +            TcpListener::bind(("127.0.0.1", 0)).await.map_err(|_| "PROXY_ENTRY_PORT_UNAVAILABLE")?;
 +        let port = listener.local_addr().map_err(|_| "PROXY_ENTRY_PORT_UNAVAILABLE")?.port();
-+        let shared = Arc::new(Shared {
-+            upstream,
-+            pool: Mutex::new(VecDeque::from([(first, Instant::now())])),
-+            pipelined: AtomicBool::new(true),
-+            last_used: Mutex::new(Instant::now()),
-+            refill: Notify::new(),
-+        });
-+        let filling = shared.clone();
-+        let fill = tokio::spawn(async move { filling.keep_filled().await });
 +        let accept = tokio::spawn(async move {
 +            let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 +            let mut tasks = JoinSet::new();
@@ -2645,9 +2872,9 @@ index 0000000..04762e7
 +                let Ok(slot) = slots.clone().acquire_owned().await else { return };
 +                match listener.accept().await {
 +                    Ok((client, _)) => {
-+                        let shared = shared.clone();
++                        let pool = pool.clone();
 +                        tasks.spawn(async move {
-+                            serve(shared, client).await;
++                            serve(pool, client).await;
 +                            drop(slot);
 +                        });
 +                    }
@@ -2657,7 +2884,7 @@ index 0000000..04762e7
 +                while tasks.try_join_next().is_some() {}
 +            }
 +        });
-+        Ok(Self { url: format!("http://127.0.0.1:{port}"), accept, fill })
++        Ok(Self { url: format!("http://127.0.0.1:{port}"), accept })
 +    }
 +
 +    /// 给浏览器用的地址，不带账号密码。
@@ -2673,70 +2900,8 @@ index 0000000..04762e7
 +
 +#[cfg(test)]
 +mod tests {
++    use super::super::codex_socks_dialer::tests::{proxy, upstream, Mood};
 +    use super::*;
-+
-+    /// 简易 SOCKS5：要求账号密码，记录收到的目标，连上后原样返回数据。
-+    /// `strict` 为真时模拟不接受“一次发出”的代理；`greedy_close` 为真时认证后立刻断开一次。
-+    async fn proxy(strict: bool, close_first: usize) -> (u16, Arc<Mutex<Vec<String>>>) {
-+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-+        let port = listener.local_addr().unwrap().port();
-+        let targets = Arc::new(Mutex::new(Vec::new()));
-+        let (seen, left) = (targets.clone(), Arc::new(Mutex::new(close_first)));
-+        tokio::spawn(async move {
-+            while let Ok((mut stream, _)) = listener.accept().await {
-+                let (seen, left) = (seen.clone(), left.clone());
-+                tokio::spawn(async move {
-+                    let mut greeting = [0; 64];
-+                    // 严格的代理只读协商的三个字节；后面还跟着数据就直接断开
-+                    let size = stream.read(&mut greeting).await.unwrap_or(0);
-+                    if size < 3 || (strict && size > 3) {
-+                        return;
-+                    }
-+                    if greeting[2] != 2 {
-+                        let _ = stream.write_all(&[5, 255]).await;
-+                        return;
-+                    }
-+                    stream.write_all(&[5, 2]).await.unwrap();
-+                    let mut login = greeting[3..size].to_vec();
-+                    if login.is_empty() {
-+                        let mut buffer = [0; 64];
-+                        let size = stream.read(&mut buffer).await.unwrap_or(0);
-+                        login = buffer[..size].to_vec();
-+                    }
-+                    let good = login == b"\x01\x04demo\x06p@ss:1";
-+                    stream.write_all(&[1, u8::from(!good)]).await.unwrap();
-+                    if !good {
-+                        return;
-+                    }
-+                    {
-+                        let mut left = left.lock().unwrap();
-+                        if *left > 0 {
-+                            *left -= 1;
-+                            return;
-+                        }
-+                    }
-+                    let mut head = [0; 5];
-+                    if stream.read_exact(&mut head).await.is_err() {
-+                        return;
-+                    }
-+                    let mut name = vec![0; head[4] as usize + 2];
-+                    stream.read_exact(&mut name).await.unwrap();
-+                    let host = String::from_utf8_lossy(&name[..name.len() - 2]).to_string();
-+                    let refused = host.starts_with("blocked");
-+                    seen.lock().unwrap().push(host);
-+                    stream.write_all(&[5, u8::from(refused) * 5, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
-+                    let (mut read, mut write) = stream.split();
-+                    let _ = tokio::io::copy(&mut read, &mut write).await;
-+                });
-+            }
-+        });
-+        (port, targets)
-+    }
-+
-+    /// 指向测试代理的上游。
-+    fn upstream(port: u16, password: &str) -> Upstream {
-+        Upstream::new("127.0.0.1", port, Some(("demo".into(), password.into()))).unwrap()
-+    }
 +
 +    /// 像浏览器那样发 CONNECT，返回状态码；成功时顺便确认数据能原样来回。
 +    async fn browse(relay: &Relay, target: &str) -> u16 {
@@ -2756,35 +2921,22 @@ index 0000000..04762e7
 +        status
 +    }
 +
-+    /// 正常代理和不接受“一次发出”的代理都能用；域名原样交给代理解析。
++    /// 能连的正常转发，被代理禁止的目标给出 502；域名原样交给代理解析。
 +    #[tokio::test]
-+    async fn relays_through_lenient_and_strict_proxies() {
-+        for strict in [false, true] {
-+            let (port, targets) = proxy(strict, 0).await;
-+            let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
-+            for _ in 0..12 {
-+                assert_eq!(browse(&relay, "auth.openai.com:443").await, 200, "strict={strict}");
-+            }
-+            assert!(targets.lock().unwrap().iter().all(|host| host == "auth.openai.com"));
-+            assert_eq!(browse(&relay, "blocked.test:443").await, 502);
-+        }
-+    }
-+
-+    /// 备用连接被代理断开后自动换新的，浏览器感觉不到。
-+    #[tokio::test]
-+    async fn stale_connections_are_replaced() {
-+        let (port, _) = proxy(false, 5).await;
-+        let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
-+        tokio::time::sleep(Duration::from_millis(200)).await;
-+        for _ in 0..6 {
++    async fn relays_browser_connections() {
++        let server = proxy(Mood::default()).await;
++        let relay = Relay::start(upstream(server.port, "p@ss:1")).await.unwrap();
++        for _ in 0..12 {
 +            assert_eq!(browse(&relay, "auth.openai.com:443").await, 200);
 +        }
++        assert!(server.targets.lock().unwrap().iter().all(|host| host == "auth.openai.com"));
++        assert_eq!(browse(&relay, "blocked.test:443").await, 502);
 +    }
 +
 +    /// 账号密码错误当场报出；停止后端口立即释放，已有连接也断开。
 +    #[tokio::test]
 +    async fn wrong_password_fails_at_once_and_drop_stops_everything() {
-+        let (port, _) = proxy(false, 0).await;
++        let port = proxy(Mood::default()).await.port;
 +        assert_eq!(Relay::start(upstream(port, "wrong")).await.err().as_deref(), Some("PROXY_AUTH_FAILED"));
 +        let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
 +        let address = relay.url().trim_start_matches("http://").to_string();
@@ -2796,24 +2948,6 @@ index 0000000..04762e7
 +        tokio::time::sleep(Duration::from_millis(100)).await;
 +        assert!(TcpStream::connect(&address).await.is_err());
 +        assert_eq!(open.read(&mut [0; 8]).await.unwrap_or(0), 0);
-+    }
-+
-+    /// 只接管单个普通 SOCKS5；其他协议、代理组、带前置代理的都交给内核。
-+    #[test]
-+    fn only_plain_socks5_is_recognised() {
-+        let parsed = Upstream::parse("socks5://demo:p%40ss%3A1@1.2.3.4:1080").unwrap();
-+        assert!(parsed == Upstream::new("1.2.3.4", 1080, Some(("demo".into(), "p@ss:1".into()))).unwrap());
-+        assert!(Upstream::parse("socks5://1.2.3.4:1080").unwrap().auth.is_none());
-+        for raw in ["http://1.2.3.4:8080", "vless://id@1.2.3.4:443", "socks5://1.2.3.4", "cockpit-proxy://broken"] {
-+            assert!(Upstream::parse(raw).is_none(), "{raw}");
-+        }
-+        let node = serde_json::json!({"type":"socks5","server":"1.2.3.4","port":1080,"username":"demo","password":"p@ss:1"});
-+        assert!(Upstream::from_node(&node).unwrap() == parsed);
-+        for (key, value) in [("tls", serde_json::json!(true)), ("dialer-proxy", serde_json::json!("other")), ("type", serde_json::json!("http"))] {
-+            let mut other = node.clone();
-+            other[key] = value;
-+            assert!(Upstream::from_node(&other).is_none(), "{key}");
-+        }
 +    }
 +
 +    /// 手动测速：用真实代理启动中转，把本机端口写进文件，保持一段时间供浏览器使用。
@@ -3435,34 +3569,143 @@ index 0000000..c9c3d45
 +        assert!(portable(&resource("127.0.0.1")).is_none());
 +    }
 +}
+diff --git a/src-tauri/src/modules/codex_proxy_desktop_entry.rs b/src-tauri/src/modules/codex_proxy_desktop_entry.rs
+index f83ab0e..0ce62c4 100644
+--- a/src-tauri/src/modules/codex_proxy_desktop_entry.rs
++++ b/src-tauri/src/modules/codex_proxy_desktop_entry.rs
+@@ -3,8 +3,12 @@
+ use std::{
+     collections::HashMap,
+     sync::{Arc, LazyLock, Mutex},
++    time::{Duration, Instant},
+ };
+ 
++/// 多久以内的失败才算“刚才那次”，避免把很早以前的原因安到新的错误上。
++const RECENT: Duration = Duration::from_secs(30);
++
+ #[derive(Clone, Debug, serde::Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct Status {
+@@ -13,6 +17,9 @@ pub struct Status {
+     pub request_count: u64,
+     pub last_request_state: &'static str,
+     pub last_error: Option<&'static str>,
++    /// 最近一次失败的时间，只在后端判断“是不是刚才那次”，不传给界面
++    #[serde(skip)]
++    failed_at: Option<Instant>,
+ }
+ 
+ impl Status {
+@@ -23,10 +30,22 @@ impl Status {
+             request_count: 0,
+             last_request_state: "none",
+             last_error: None,
++            failed_at: None,
+         }
+     }
+ }
+ 
++/// 该账号刚才连代理失败的原因；最近一次是成功的，或失败已过去很久，就返回空。
++///
++/// 请求库只知道“本机入口拒绝了连接”，真正的原因（密码错、代理不通、代理连不上目标）
++/// 只有入口清楚，所以要从这里取。
++pub(super) fn recent_failure(account_id: &str) -> Option<&'static str> {
++    snapshot(account_id)
++        .filter(|status| status.last_request_state == "failed")
++        .filter(|status| status.failed_at.is_some_and(|at| at.elapsed() < RECENT))
++        .and_then(|status| status.last_error)
++}
++
+ pub(super) struct Entry(Mutex<Status>);
+ // Status reads never wait for listener creation, disk writes or engine startup.
+ static ENTRIES: LazyLock<Mutex<HashMap<String, Arc<Entry>>>> =
+@@ -121,6 +140,7 @@ impl Request {
+         if status.request_count == self.sequence && status.state == "listening" {
+             status.last_request_state = result;
+             status.last_error = error;
++            status.failed_at = error.map(|_| Instant::now());
+         }
+     }
+     pub(super) fn forwarded(mut self) {
+@@ -140,6 +160,9 @@ impl Drop for Request {
+ 
+ pub(super) fn safe_error(error: &str) -> &'static str {
+     match error {
++        "PROXY_AUTH_FAILED" => "PROXY_AUTH_FAILED",
++        "PROXY_TARGET_FAILED" => "PROXY_TARGET_FAILED",
++        "PROXY_CONNECT_TIMEOUT" => "PROXY_CONNECT_TIMEOUT",
+         "PROXY_ENGINE_MISSING" => "PROXY_ENGINE_MISSING",
+         "PROXY_ENGINE_TIMEOUT" => "PROXY_ENGINE_TIMEOUT",
+         "PROXY_ENGINE_START_FAILED" => "PROXY_ENGINE_START_FAILED",
 diff --git a/src-tauri/src/modules/codex_proxy_desktop_router.rs b/src-tauri/src/modules/codex_proxy_desktop_router.rs
-index 017ea77..0f212d1 100644
+index 017ea77..a4049c8 100644
 --- a/src-tauri/src/modules/codex_proxy_desktop_router.rs
 +++ b/src-tauri/src/modules/codex_proxy_desktop_router.rs
-@@ -44,6 +44,9 @@ use tokio::{
+@@ -44,6 +44,13 @@ use tokio::{
  use tokio_rustls::TlsConnector;
  
  const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
++/// 从收到请求到连上目标的总时限。要比连接模块自己的总时限略长，才能拿到它给出的具体原因，
++/// 而不是笼统的超时。
++const UPSTREAM_TIMEOUT: Duration =
++    Duration::from_secs(super::codex_socks_dialer::TOTAL_TIMEOUT.as_secs() + 2);
 +/// 连上游代理失败后的重试间隔。此时还没有转发任何客户端数据，重试对所有请求都安全；
-+/// 总时长仍受 `CONNECT_TIMEOUT` 限制。
++/// 总时长仍受 `UPSTREAM_TIMEOUT` 限制。
 +const DIAL_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(600)];
  const MAX_CONNECTIONS: usize = 256;
  const PORTS_FILE: &str = "codex-proxy-desktop-ports.json";
  const PORTS_VERSION: u32 = 1;
-@@ -605,7 +608,7 @@ async fn dial_observed(
+@@ -93,6 +100,11 @@ mod recovery;
+ pub use recovery::{restore_on_startup, restore_account_entry};
+ pub use entry::Status as EntryStatus;
+ 
++/// 该账号刚才连代理失败的原因，见 `entry::recent_failure`。
++pub(crate) fn recent_failure(account_id: &str) -> Option<&'static str> {
++    entry::recent_failure(account_id)
++}
++
+ pub fn entry_status(account_id: &str) -> Option<EntryStatus> {
+     entry::snapshot(account_id)
+ }
+@@ -499,7 +511,7 @@ async fn handle_connection(
+     };
+     // A TCP accept or SOCKS greeting alone is not a proxy connection request.
+     let request = observed_entry.request();
+-    let upstream = tokio::time::timeout(CONNECT_TIMEOUT, async {
++    let upstream = tokio::time::timeout(UPSTREAM_TIMEOUT, async {
+         diagnostic.phase("resolve_route");
+         let direct_hosts = effective_direct_hosts_for_account(account_id);
+         let target = if super::codex_proxy_direct_hosts::matches(&direct_hosts, &destination.host) {
+@@ -605,7 +617,22 @@ async fn dial_observed(
  ) -> Result<(BoxIo, Option<Arc<DesktopTunnel>>, Option<std::net::SocketAddr>), String> {
      match target {
          Some((url, lease)) => {
 -            let (stream, source) = connect_via_proxy(&url, destination).await?;
-+            let (stream, source) = connect_via_proxy_retrying(&url, destination).await?;
++            use super::codex_socks_dialer as dialer;
++            let (stream, source) = match dialer::Upstream::parse(&url) {
++                Some(upstream) => {
++                    // 有租约说明连的是本机的代理内核：没有延迟，不需要备用连接
++                    let pool = match lease {
++                        Some(_) => dialer::Pool::new(upstream, 0),
++                        None => dialer::shared(upstream),
++                    };
++                    let stream = pool.tunnel(&destination.host, destination.port).await?;
++                    let source = stream.local_addr()
++                        .map_err(|e| diagnostics::io_failed("upstream_local_addr", &e))?;
++                    diagnostics::upstream_socket(source.port());
++                    (Box::new(stream) as BoxIo, source)
++                }
++                None => connect_via_proxy_retrying(&url, destination).await?,
++            };
              Ok((stream, lease, Some(source)))
          }
          None => Ok((connect_direct(destination).await?, None, None)),
-@@ -700,6 +703,21 @@ where
+@@ -700,6 +727,22 @@ where
      Ok(Destination { host, port })
  }
  
-+/// 经上游代理建立连接；代理偶尔断开或拒绝时自动再试，避免一次抖动就让整个请求失败。
++/// 经 HTTP 代理建立连接；代理偶尔断开或拒绝时自动再试，避免一次抖动就让整个请求失败。
++/// SOCKS5 不走这里，见 `codex_socks_dialer`。
 +async fn connect_via_proxy_retrying(
 +    proxy_url: &str,
 +    target: &Destination,
@@ -3480,7 +3723,15 @@ index 017ea77..0f212d1 100644
  async fn connect_via_proxy(proxy_url: &str, target: &Destination) -> Result<(BoxIo, std::net::SocketAddr), String> {
      let url = url::Url::parse(proxy_url).map_err(|_| "PROXY_INVALID_URL")?;
      let host = url
-@@ -802,6 +820,9 @@ async fn http_connect(
+@@ -743,7 +786,6 @@ async fn connect_via_proxy(proxy_url: &str, target: &Destination) -> Result<(Box
+                 .map_err(|e| diagnostics::io_failed("proxy_tls_handshake", &e))?;
+             http_connect(Box::new(tls), &url, target).await
+         }
+-        "socks5" | "socks5h" => socks_connect(Box::new(tcp), &url, target).await,
+         _ => Err("PROXY_UNSUPPORTED_PROTOCOL".into()),
+     }?;
+     Ok((stream, source))
+@@ -802,102 +844,80 @@ async fn http_connect(
      diagnostics::protocol_reply("http_connect", std::str::from_utf8(first).ok()
          .and_then(|line| line.split_ascii_whitespace().nth(1))
          .and_then(|status| status.parse::<u16>().ok()));
@@ -3490,39 +3741,37 @@ index 017ea77..0f212d1 100644
      if !first.starts_with(b"HTTP/1.") || !first.windows(4).any(|value| value == b" 200") {
          return Err("PROXY_CONNECT_FAILED".into());
      }
-@@ -825,7 +846,8 @@ async fn socks_connect(
-         .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
-     diagnostics::protocol_reply("socks_method", Some(reply[1].into()));
-     if reply != [5, if auth.is_some() { 2 } else { 0 }] {
--        return Err("PROXY_CONNECT_FAILED".into());
-+        // 5 + 其他方式：代理要求的认证方式与填写的不符，重试没有意义
-+        return Err(if reply[0] == 5 { "PROXY_AUTH_FAILED" } else { "PROXY_CONNECT_FAILED" }.into());
-     }
-     if let Some((username, password)) = auth {
-         if username.len() > 255 || password.len() > 255 {
-@@ -845,7 +867,7 @@ async fn socks_connect(
-             .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
-         diagnostics::protocol_reply("socks_auth", Some(reply[1].into()));
-         if reply != [1, 0] {
--            return Err("PROXY_CONNECT_FAILED".into());
-+            return Err("PROXY_AUTH_FAILED".into());
-         }
-     }
-     let mut request = vec![5, 1, 0];
-@@ -901,3 +923,54 @@ async fn socks_connect(
-         .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
      Ok(stream)
  }
-+
+ 
+-async fn socks_connect(
+-    mut stream: BoxIo,
+-    url: &url::Url,
+-    target: &Destination,
+-) -> Result<BoxIo, String> {
+-    let auth = credentials(url)?;
+-    stream
+-        .write_all(&[5, 1, if auth.is_some() { 2 } else { 0 }])
+-        .await
+-        .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-    let mut reply = [0u8; 2];
+-    stream
+-        .read_exact(&mut reply)
+-        .await
+-        .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-    diagnostics::protocol_reply("socks_method", Some(reply[1].into()));
+-    if reply != [5, if auth.is_some() { 2 } else { 0 }] {
+-        return Err("PROXY_CONNECT_FAILED".into());
 +#[cfg(test)]
 +mod dial_retry_tests {
++    use super::super::codex_socks_dialer::tests as socks;
 +    use super::*;
 +    use std::sync::atomic::{AtomicUsize, Ordering};
 +
-+    /// 起一个测试用 SOCKS5 代理：前 `failures` 次直接断开；`accept_auth` 决定是否接受密码。
-+    async fn socks_proxy(failures: usize, accept_auth: bool) -> (String, Arc<AtomicUsize>) {
++    /// 起一个测试用 HTTP 代理：前 `failures` 次直接断开，之后按 `status` 答复。
++    async fn http_proxy(failures: usize, status: &'static str) -> (String, Arc<AtomicUsize>) {
 +        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-+        let url = format!("socks5://user:pass@{}", listener.local_addr().unwrap());
++        let url = format!("http://user:pass@{}", listener.local_addr().unwrap());
 +        let count = Arc::new(AtomicUsize::new(0));
 +        let seen = count.clone();
 +        tokio::spawn(async move {
@@ -3530,40 +3779,155 @@ index 017ea77..0f212d1 100644
 +                if seen.fetch_add(1, Ordering::SeqCst) < failures {
 +                    continue;
 +                }
-+                let mut buffer = [0u8; 256];
-+                let _ = stream.read(&mut buffer).await;
-+                let _ = stream.write_all(&[5, 2]).await;
-+                let _ = stream.read(&mut buffer).await;
-+                let _ = stream.write_all(&[1, if accept_auth { 0 } else { 1 }]).await;
-+                let _ = stream.read(&mut buffer).await;
-+                let _ = stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
++                let _ = stream.read(&mut [0u8; 512]).await;
++                let _ = stream.write_all(format!("HTTP/1.1 {status}\r\n\r\n").as_bytes()).await;
 +            }
 +        });
 +        (url, count)
-+    }
+     }
+-    if let Some((username, password)) = auth {
+-        if username.len() > 255 || password.len() > 255 {
+-            return Err("PROXY_INVALID_URL".into());
+-        }
+-        let mut request = vec![1, username.len() as u8];
+-        request.extend_from_slice(username.as_bytes());
+-        request.push(password.len() as u8);
+-        request.extend_from_slice(password.as_bytes());
+-        stream
+-            .write_all(&request)
+-            .await
+-            .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-        stream
+-            .read_exact(&mut reply)
+-            .await
+-            .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-        diagnostics::protocol_reply("socks_auth", Some(reply[1].into()));
+-        if reply != [1, 0] {
+-            return Err("PROXY_CONNECT_FAILED".into());
+-        }
 +
 +    /// 测试目标；不会真的连接，只会作为域名发给代理。
 +    fn target() -> Destination {
 +        Destination { host: "chatgpt.invalid".into(), port: 443 }
-+    }
+     }
+-    let mut request = vec![5, 1, 0];
+-    if let Ok(ip) = target.host.parse::<IpAddr>() {
+-        match ip {
+-            IpAddr::V4(ip) => {
+-                request.push(1);
+-                request.extend_from_slice(&ip.octets());
+-            }
+-            IpAddr::V6(ip) => {
+-                request.push(4);
+-                request.extend_from_slice(&ip.octets());
+-            }
+-        }
+-    } else {
+-        if target.host.len() > 255 {
+-            return Err("PROXY_CONNECT_FAILED".into());
+-        }
+-        request.extend_from_slice(&[3, target.host.len() as u8]);
+-        request.extend_from_slice(target.host.as_bytes());
 +
-+    /// 代理断两次后恢复：对客户端来说应当完全无感。
++    /// 代理断两次后恢复：对客户端来说应当完全无感，HTTP 和 SOCKS5 都一样。
 +    #[tokio::test]
 +    async fn a_dropped_dial_is_retried() {
-+        let (url, count) = socks_proxy(2, true).await;
-+        assert!(connect_via_proxy_retrying(&url, &target()).await.is_ok());
++        let (url, count) = http_proxy(2, "200 OK").await;
++        assert!(dial_observed(&target(), Some((url, None))).await.is_ok());
 +        assert_eq!(count.load(Ordering::SeqCst), 3);
-+    }
++
++        let mood = socks::Mood { drop_dials: AtomicUsize::new(2), ..Default::default() };
++        let server = socks::proxy(mood).await;
++        let url = socks::upstream(server.port, "p@ss:1").to_url();
++        assert!(dial_observed(&target(), Some((url, None))).await.is_ok());
++        // 域名原样交给代理，本机没有解析
++        assert_eq!(*server.targets.lock().unwrap(), ["chatgpt.invalid"]);
+     }
+-    request.extend_from_slice(&target.port.to_be_bytes());
+-    stream
+-        .write_all(&request)
+-        .await
+-        .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-    let mut head = [0u8; 4];
+-    stream
+-        .read_exact(&mut head)
+-        .await
+-        .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-    diagnostics::protocol_reply("socks_connect", Some(head[1].into()));
+-    if head[0] != 5 || head[1] != 0 {
+-        return Err("PROXY_CONNECT_FAILED".into());
 +
 +    /// 密码错误只试一次，不反复冲击代理商的登录接口。
 +    #[tokio::test]
 +    async fn rejected_credentials_are_not_retried() {
-+        let (url, count) = socks_proxy(0, false).await;
-+        let error = connect_via_proxy_retrying(&url, &target()).await.err();
-+        assert_eq!(error.as_deref(), Some("PROXY_AUTH_FAILED"));
++        let (url, count) = http_proxy(0, "407 Proxy Authentication Required").await;
++        assert_eq!(dial_observed(&target(), Some((url, None))).await.err().as_deref(), Some("PROXY_AUTH_FAILED"));
 +        assert_eq!(count.load(Ordering::SeqCst), 1);
++
++        let server = socks::proxy(Default::default()).await;
++        let url = socks::upstream(server.port, "wrong").to_url();
++        assert_eq!(dial_observed(&target(), Some((url, None))).await.err().as_deref(), Some("PROXY_AUTH_FAILED"));
++        assert_eq!(server.dials.load(Ordering::SeqCst), 1);
 +    }
-+}
++
++    /// 只上报刚才那次失败的原因；之后成功了，旧原因就不能再安到新的错误上。
++    #[test]
++    fn only_the_latest_failure_is_reported() {
++        let listener = entry::listening("recent-failure-test", 1);
++        assert_eq!(recent_failure("recent-failure-test"), None);
++        listener.entry().request().failed("PROXY_AUTH_FAILED");
++        assert_eq!(recent_failure("recent-failure-test"), Some("PROXY_AUTH_FAILED"));
++        listener.entry().request().forwarded();
++        assert_eq!(recent_failure("recent-failure-test"), None);
+     }
+-    let skip = match head[3] {
+-        1 => 4,
+-        4 => 16,
+-        3 => {
+-            let mut length = [0];
+-            stream
+-                .read_exact(&mut length)
+-                .await
+-                .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-            length[0] as usize
+-        }
+-        _ => return Err("PROXY_CONNECT_FAILED".into()),
+-    };
+-    let mut address_and_port = vec![0u8; skip + 2];
+-    stream
+-        .read_exact(&mut address_and_port)
+-        .await
+-        .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
+-    Ok(stream)
+ }
+diff --git a/src-tauri/src/modules/codex_proxy_desktop_routes.rs b/src-tauri/src/modules/codex_proxy_desktop_routes.rs
+index 26717ac..9022eb6 100644
+--- a/src-tauri/src/modules/codex_proxy_desktop_routes.rs
++++ b/src-tauri/src/modules/codex_proxy_desktop_routes.rs
+@@ -78,12 +78,17 @@ pub(super) fn register(
+         }
+     } else if let Some(target) = target {
+         let url = url::Url::parse(target).ok()?;
+-        let name = format!(
+-            "{}://{}:{}",
+-            url.scheme(),
+-            url.host_str()?,
+-            url.port_or_known_default()?
+-        );
++        // 从代理管理选的代理带有名称，优先显示名称
++        let label = url.fragment().and_then(|name| urlencoding::decode(name).ok());
++        let name = match label.filter(|name| !name.is_empty()) {
++            Some(name) => name.into_owned(),
++            None => format!(
++                "{}://{}:{}",
++                url.scheme(),
++                url.host_str()?,
++                url.port_or_known_default()?
++            ),
++        };
+         Route::Proxy(name)
+     } else {
+         Route::Direct
 diff --git a/src-tauri/src/modules/codex_proxy_manual_import.rs b/src-tauri/src/modules/codex_proxy_manual_import.rs
 index cafdb5d..5fb3f5e 100644
 --- a/src-tauri/src/modules/codex_proxy_manual_import.rs
@@ -3619,6 +3983,125 @@ index f246ada..93be4f7 100644
  pub async fn resolve(mut value: Value) -> Result<Value, String> {
      let item = if let Some(items) = value.as_array_mut() {
          if items.len() != 1 {
+diff --git a/src-tauri/src/modules/codex_proxy_probe.rs b/src-tauri/src/modules/codex_proxy_probe.rs
+index e082839..f8a2649 100644
+--- a/src-tauri/src/modules/codex_proxy_probe.rs
++++ b/src-tauri/src/modules/codex_proxy_probe.rs
+@@ -233,14 +233,15 @@ async fn probe_input(input: String) -> Result<ProxyProbeResult, String> {
+     if protocol == "COCKPIT-PROXY" {
+         protocol = "RESOURCE".into();
+     }
+-    let tunnel = if matches!(protocol.as_str(), "HTTP" | "HTTPS" | "SOCKS5" | "SOCKS5H") {
++    // 与实际使用时走同一条路：不需要内核的就不启动内核，测出来的才是真实情况
++    let tunnel = if crate::modules::codex_proxy_runtime::is_direct(input.trim()) {
+         None
+     } else {
+         Some(crate::modules::codex_proxy_engine::start(&input).await?)
+     };
+     let normalized = match tunnel.as_ref() {
+         Some(tunnel) => tunnel.proxy_url().to_string(),
+-        None => crate::modules::codex_account_proxy::normalize_direct_proxy(&input)?,
++        None => crate::modules::codex_proxy_runtime::direct_url(input.trim())?,
+     };
+     let result = probe_proxy_url(&normalized, protocol).await;
+     if result.is_err() {
+diff --git a/src-tauri/src/modules/codex_proxy_runtime.rs b/src-tauri/src/modules/codex_proxy_runtime.rs
+index 622cc0d..6017f3b 100644
+--- a/src-tauri/src/modules/codex_proxy_runtime.rs
++++ b/src-tauri/src/modules/codex_proxy_runtime.rs
+@@ -420,23 +420,79 @@ pub fn release_deleted_account(account_id: &str) {
+     }
+ }
+ 
++/// 是否不需要代理内核：HTTP、SOCKS5 链接，以及代理管理里的单个普通 SOCKS5。
++///
++/// 后者以前也要经过内核，但内核会先回答“已连上”再去连代理，代理抖动时既没法重试，
++/// 也说不清原因，所以改由 `codex_socks_dialer` 直接连接。
+ pub(crate) fn is_direct(value: &str) -> bool {
++    is_proxy_link(value) || super::codex_socks_dialer::Upstream::parse(value).is_some()
++}
++
++/// 是否为能直接写成链接的代理。
++fn is_proxy_link(value: &str) -> bool {
+     url::Url::parse(value)
+         .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h"))
+ }
+ 
++/// 不经内核时实际要连的代理链接；`is_direct` 为假时返回错误。含密码，不能写日志。
++pub(crate) fn direct_url(value: &str) -> Result<String, String> {
++    if is_proxy_link(value) {
++        return codex_account_proxy::normalize_direct_proxy(value);
++    }
++    super::codex_socks_dialer::Upstream::parse(value)
++        .map(|upstream| upstream.to_url())
++        .ok_or_else(|| "PROXY_UNSUPPORTED_PROTOCOL".into())
++}
++
++/// 同 `direct_url`，并把代理管理里的名称附在 `#` 后面，请求记录里才能显示名称而不是地址。
++fn direct_route_url(value: &str) -> Result<String, String> {
++    let url = direct_url(value)?;
++    Ok(match super::codex_proxy_catalog_binding::decode(value) {
++        Ok(binding) => format!("{url}#{}", urlencoding::encode(&binding.name)),
++        Err(_) => url,
++    })
++}
++
+ pub fn normalize_binding(value: &str) -> Result<String, String> {
+     if value.starts_with("cockpit-proxy://") {
+         super::codex_proxy_catalog_binding::outbounds(value)?;
+         return Ok(value.to_owned());
+     }
+-    if is_direct(value) {
++    if is_proxy_link(value) {
+         return codex_account_proxy::normalize_direct_proxy(value);
+     }
+     crate::modules::codex_proxy_node_parser::parse_node_link(value)?;
+     Ok(value.trim().to_string())
+ }
+ 
++/// 用账号的客户端发送，代理或网络临时抖动时自动重试。
++///
++/// 本地入口自己已经重试过几次；它明确说连不上时外层不再重试，否则次数会相乘，
++/// 密码错误时还会反复去撞代理商的登录。
++pub(crate) async fn send_with_retry(
++    account_id: &str,
++    request: reqwest::RequestBuilder,
++) -> Result<reqwest::Response, reqwest::Error> {
++    crate::utils::http::send_with_retry_while(request, || {
++        super::codex_proxy_desktop_router::recent_failure(account_id).is_none()
++    })
++    .await
++}
++
++/// 整理经账号代理发送失败的错误，格式同 `utils::http::describe_send_error`。
++///
++/// 连接阶段失败时，请求库只会说“隧道没建成”；这里换成入口记录的具体原因，
++/// 界面才能告诉用户是密码错、代理不通，还是代理连不上目标。
++pub(crate) fn describe_send_error(account_id: &str, error: reqwest::Error) -> String {
++    let reason = (error.is_connect() && !error.is_timeout())
++        .then(|| super::codex_proxy_desktop_router::recent_failure(account_id))
++        .flatten();
++    match reason {
++        Some(code) => format!("error sending request [connect]: {code}"),
++        None => crate::utils::http::describe_send_error(error),
++    }
++}
++
+ /// Preserve each caller's existing defaults when no ordinary-account binding exists.
+ pub async fn client_builder(
+     account: &CodexAccount,
+@@ -660,10 +716,7 @@ async fn ensure_target(
+         };
+         let value = value.as_ref();
+         if is_direct(value) {
+-            return Ok(Some((
+-                codex_account_proxy::normalize_direct_proxy(value)?,
+-                None,
+-            )));
++            return Ok(Some((direct_route_url(value)?, None)));
+         }
+         let shared = slot(account_id)?;
+         let stamp = signature(value);
 diff --git a/src-tauri/src/modules/codex_proxy_targets.rs b/src-tauri/src/modules/codex_proxy_targets.rs
 index 82a75fb..7f5e48c 100644
 --- a/src-tauri/src/modules/codex_proxy_targets.rs
@@ -3641,7 +4124,7 @@ index 82a75fb..7f5e48c 100644
  }
  
 diff --git a/src-tauri/src/modules/codex_quota.rs b/src-tauri/src/modules/codex_quota.rs
-index 7151187..5234604 100644
+index 7151187..c847553 100644
 --- a/src-tauri/src/modules/codex_quota.rs
 +++ b/src-tauri/src/modules/codex_quota.rs
 @@ -788,13 +788,13 @@ async fn fetch_subscription_account_check(
@@ -3655,10 +4138,10 @@ index 7151187..5234604 100644
 -        .headers(headers)
 -        .send()
 +        .headers(headers);
-+    let response = crate::utils::http::send_with_retry(request)
++    let response = crate::modules::codex_proxy_runtime::send_with_retry(&account.id, request)
          .await
 -        .map_err(|e| format!("请求订阅账号信息失败: {}", e))?;
-+        .map_err(|e| format!("请求订阅账号信息失败: {}", crate::utils::http::describe_send_error(e)))?;
++        .map_err(|e| format!("请求订阅账号信息失败: {}", crate::modules::codex_proxy_runtime::describe_send_error(&account.id, e)))?;
      let status = response.status();
      let headers = response.headers().clone();
      let body = response
@@ -3673,10 +4156,10 @@ index 7151187..5234604 100644
 -        .headers(headers)
 -        .send()
 +        .headers(headers);
-+    let response = crate::utils::http::send_with_retry(request)
++    let response = crate::modules::codex_proxy_runtime::send_with_retry(&account.id, request)
          .await
 -        .map_err(|e| format!("请求订阅信息失败: {}", e))?;
-+        .map_err(|e| format!("请求订阅信息失败: {}", crate::utils::http::describe_send_error(e)))?;
++        .map_err(|e| format!("请求订阅信息失败: {}", crate::modules::codex_proxy_runtime::describe_send_error(&account.id, e)))?;
      let status = response.status();
      let headers = response.headers().clone();
      let body = response
@@ -3686,10 +4169,10 @@ index 7151187..5234604 100644
          }
 -        let response = request
 -            .send()
-+        let response = crate::utils::http::send_with_retry(request)
++        let response = crate::modules::codex_proxy_runtime::send_with_retry(&current.id, request)
              .await
 -            .map_err(|error| format!("请求失败: {}", error))?;
-+            .map_err(|error| format!("请求失败: {}", crate::utils::http::describe_send_error(error)))?;
++            .map_err(|error| format!("请求失败: {}", crate::modules::codex_proxy_runtime::describe_send_error(&current.id, error)))?;
          let status = response.status();
          let headers = response.headers().clone();
          let raw_body = response
@@ -3711,6 +4194,125 @@ index 7151187..5234604 100644
      let mut account = match codex_account::prepare_account_for_quota_query_with_runtime_snapshot(
          account_id,
          runtime_snapshot,
+@@ -2412,6 +2422,9 @@ async fn refresh_quotas_for_account_ids_with_options_and_runtime_snapshot(
+     if unique_ids.is_empty() {
+         return Ok(Vec::new());
+     }
++    // 准备工作也要几秒，先让卡片显示“排队中”；离开本函数时自动通知结束
++    let _progress =
++        crate::modules::codex_quota_refresh_scheduler::BatchProgress::begin(&unique_ids, priority);
+ 
+     let needs_runtime_snapshot = unique_ids.iter().any(|account_id| {
+         codex_account::load_account(account_id).is_some_and(|account| {
+diff --git a/src-tauri/src/modules/codex_quota_refresh_scheduler.rs b/src-tauri/src/modules/codex_quota_refresh_scheduler.rs
+index e1f7f42..2aeb620 100644
+--- a/src-tauri/src/modules/codex_quota_refresh_scheduler.rs
++++ b/src-tauri/src/modules/codex_quota_refresh_scheduler.rs
+@@ -53,6 +53,50 @@ static BACKGROUND_PERMIT: LazyLock<Semaphore> =
+ static QUEUE_CHANGED: LazyLock<Notify> = LazyLock::new(Notify::new);
+ static BACKGROUND_EPOCH: AtomicU64 = AtomicU64::new(0);
+ 
++/// 进度通知的事件名；前端 `useCodexQuotaRefreshProgress.ts` 使用同一个名字。
++const PROGRESS_EVENT: &str = "codex://quota-refresh-progress";
++
++/// 测试没有窗口可以接收事件，改为记在这里供断言使用。
++#[cfg(test)]
++pub(crate) static ANNOUNCED: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
++
++/// 告诉界面这些账号刷新到哪一步了。只发账号编号和状态，不含额度和错误内容。
++fn announce(account_ids: &[String], state: &'static str) {
++    #[cfg(test)]
++    ANNOUNCED
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++        .extend(account_ids.iter().map(|id| (id.clone(), state)));
++    if let Some(app) = crate::get_app_handle() {
++        use tauri::Emitter;
++        // 通知发不出去只影响显示，不能影响刷新本身
++        let _ = app.emit(PROGRESS_EVENT, serde_json::json!({ "accountIds": account_ids, "state": state }));
++    }
++}
++
++/// 用户点「刷新全部 / 刷新分组」时的一批账号。
++///
++/// 创建时把它们标为“排队中”；无论正常结束、中途出错还是被取消，丢弃时都会通知“结束”，
++/// 界面不会有卡片一直转圈。
++pub(crate) struct BatchProgress(Vec<String>);
++
++impl BatchProgress {
++    /// 开始一批；后台自动刷新不需要提示，返回空。
++    pub(crate) fn begin(account_ids: &[String], priority: RefreshPriority) -> Option<Self> {
++        (priority == RefreshPriority::Manual).then(|| {
++            announce(account_ids, "queued");
++            Self(account_ids.to_vec())
++        })
++    }
++}
++
++impl Drop for BatchProgress {
++    /// 通知界面这一批已经结束。
++    fn drop(&mut self) {
++        announce(&self.0, "finished");
++    }
++}
++
+ pub(crate) fn background_epoch() -> u64 {
+     BACKGROUND_EPOCH.load(Ordering::SeqCst)
+ }
+@@ -279,6 +323,8 @@ async fn run_refresh(account_id: String, generation: u64) {
+             drop(permit);
+         };
+ 
++        // 拿到名额才算真正开始；手动刷新一次只跑一个，其余账号仍在排队
++        announce(std::slice::from_ref(&account_id), "running");
+         // Construct the child inside the unwind boundary as well as polling it.
+         let operation = Box::pin(async { operation(account_id.clone()).await });
+         let result = execute_operation(operation, REFRESH_TIMEOUT).await;
+@@ -286,6 +332,7 @@ async fn run_refresh(account_id: String, generation: u64) {
+         result
+     }
+     .await;
++    announce(std::slice::from_ref(&account_id), if result.is_ok() { "done" } else { "failed" });
+ 
+     let waiters = {
+         let mut pending = IN_FLIGHT
+@@ -343,3 +390,36 @@ pub(crate) fn cancel_queued_background_refreshes(except_account_id: Option<&str>
+     }
+     QUEUE_CHANGED.notify_waiters();
+ }
++
++#[cfg(test)]
++mod progress_tests {
++    use super::*;
++
++    /// 取出指定账号收到过的通知；其他测试同时在跑，只看自己的账号。
++    fn states(account_id: &str) -> Vec<&'static str> {
++        let announced = ANNOUNCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++        announced.iter().filter(|(id, _)| id == account_id).map(|(_, state)| *state).collect()
++    }
++
++    /// 用假的刷新动作跑一个账号。
++    async fn refresh(account_id: &str, result: RefreshResult) {
++        let _ = refresh_with_operation(account_id, RefreshPriority::Manual, None, move |_| async move { result }).await;
++    }
++
++    /// 每个账号依次收到：排队、开始、结果、整批结束；没轮到的一直是排队。
++    #[tokio::test]
++    async fn every_account_reports_its_own_progress() {
++        let ids = ["progress-a", "progress-b"].map(String::from);
++        let batch = BatchProgress::begin(&ids, RefreshPriority::Manual).unwrap();
++        let quota = serde_json::json!({"hourly_percentage": 50, "weekly_percentage": 50});
++        refresh(&ids[0], Ok(serde_json::from_value(quota).unwrap())).await;
++        assert_eq!(states(&ids[0]), ["queued", "running", "done"]);
++        assert_eq!(states(&ids[1]), ["queued"]);
++        refresh(&ids[1], Err("x".into())).await;
++        drop(batch);
++        assert_eq!(states(&ids[0]), ["queued", "running", "done", "finished"]);
++        assert_eq!(states(&ids[1]), ["queued", "running", "failed", "finished"]);
++        // 后台自动刷新不提示
++        assert!(BatchProgress::begin(&ids, RefreshPriority::Background).is_none());
++    }
++}
 diff --git a/src-tauri/src/modules/codex_remote_service.rs b/src-tauri/src/modules/codex_remote_service.rs
 index 4ebff00..ea0bfc4 100644
 --- a/src-tauri/src/modules/codex_remote_service.rs
@@ -8789,6 +9391,760 @@ index 0000000..18c77ff
 +    assert!(std::net::TcpListener::bind(address).is_ok());
 +    assert_eq!(client.snapshot("disabled").await.unwrap_err(), ClientError::Unreachable);
 +}
+diff --git a/src-tauri/src/modules/codex_socks_dialer.rs b/src-tauri/src/modules/codex_socks_dialer.rs
+new file mode 100644
+index 0000000..c837991
+--- /dev/null
++++ b/src-tauri/src/modules/codex_socks_dialer.rs
+@@ -0,0 +1,748 @@
++//! 统一的 SOCKS5 连接：所有要走用户代理的功能（测智、额度、换令牌、API 转发、Codex
++//! 客户端、授权登录）都从这里连出去，保证行为一致。
++//!
++//! 输入：代理（直连链接，或代理管理里的单个 SOCKS5 节点）和目标主机。
++//! 输出：已经连到目标的 TCP 流；失败时给出能区分原因的错误码。
++//!
++//! 为什么单个 SOCKS5 不交给代理内核（Mihomo）：
++//! - 内核收到请求会立刻回答“已连上”，之后才去连代理。代理没连上时它只会把连接掐断，
++//!   上层分不清是代理抖动还是目标出错，既没法重试，也说不清原因。实测代理完全不通时，
++//!   内核 1 毫秒就回答成功，2.5 秒后才断开。
++//! - 内核每次都从头握手，要来回四次；这里提前把前三步做好存着，代理延迟 200 毫秒时
++//!   每个连接能省 0.6 秒。
++//!
++//! 约束：
++//! - 任何情况下都不直连目标，代理不通就报错，绝不暴露真实网络。
++//! - 目标域名交给代理解析，本机不查 DNS。
++//! - 代理地址和密码不写日志，也不出现在错误信息里。
++use std::{
++    collections::VecDeque,
++    sync::{
++        atomic::{AtomicBool, AtomicU8, Ordering},
++        Arc, LazyLock, Mutex, Weak,
++    },
++    time::{Duration, Instant},
++};
++
++use tokio::{
++    io::{AsyncReadExt, AsyncWriteExt},
++    net::TcpStream,
++    sync::Notify,
++};
++
++/// 连不上代理，或握手途中断开
++pub const CONNECT_FAILED: &str = "PROXY_CONNECT_FAILED";
++/// 账号密码不对，或代理要求的认证方式与填写的不符
++pub const AUTH_FAILED: &str = "PROXY_AUTH_FAILED";
++/// 代理本身正常，但它连不上目标网站
++pub const TARGET_FAILED: &str = "PROXY_TARGET_FAILED";
++/// 总时限内没有完成
++pub const TIMED_OUT: &str = "PROXY_CONNECT_TIMEOUT";
++
++/// 普通请求每个代理保留的备用连接数。只为省掉握手，不宜多，免得占满代理商的并发名额
++const SHARED_SIZE: usize = 2;
++/// 备用连接最多放多久。很多代理会主动断开空闲连接，放太久拿到的多半是断的
++const MAX_IDLE: Duration = Duration::from_secs(25);
++/// 多久没有新请求就不再补充备用连接，避免闲着时一直白白重连
++const QUIET_AFTER: Duration = Duration::from_secs(40);
++/// 与代理完成连接和认证的时限
++const DIAL_TIMEOUT: Duration = Duration::from_secs(8);
++/// 用新连接时，代理连接目标网站的时限
++const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
++/// 用备用连接时的时限。更短，因为它可能已经悄悄断了，早点换新的
++const SPARE_TIMEOUT: Duration = Duration::from_secs(5);
++/// 一次请求从开始到连上目标的总时限，包含所有重试
++pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(24);
++/// 每次尝试前等多久；数组长度就是最多尝试的次数
++const ATTEMPT_DELAYS: [Duration; 3] =
++    [Duration::ZERO, Duration::from_millis(300), Duration::from_millis(900)];
++/// “一次发出”连续失败几次后，认定这个代理不支持
++const PIPELINE_STRIKES: u8 = 2;
++
++/// 取锁；持锁期间只做简单的队列操作，不会出现中间状态。
++fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(|error| error.into_inner())
++}
++
++/// 记录失败发生在哪一步。只写步骤和系统错误类型，不写代理地址。
++fn log_failure(stage: &str, detail: impl std::fmt::Debug) {
++    super::logger::log_warn(&format!("[SocksDialer] stage={stage}, detail={detail:?}"));
++}
++
++/// 上游 SOCKS5 代理。含密码，不实现 `Debug`，防止被顺手打进日志。
++#[derive(Clone, PartialEq, Eq)]
++pub struct Upstream {
++    host: String,
++    port: u16,
++    /// （用户名，密码）；没有则不认证
++    auth: Option<(String, String)>,
++}
++
++impl Upstream {
++    /// 识别出“单个普通 SOCKS5”；其他协议、代理组、带前置代理的返回空，交给代理内核。
++    pub fn parse(raw: &str) -> Option<Self> {
++        use super::codex_proxy_catalog_binding as binding;
++        if raw.starts_with(binding::PREFIX) {
++            let decoded = binding::decode(raw).ok()?;
++            let network = decoded.network.clone();
++            let mut outbounds = binding::outbounds(raw).ok()?.into_iter();
++            // 有多个出站说明是代理组或带前置代理，必须由内核处理
++            let upstream = match (outbounds.next(), outbounds.next()) {
++                (Some(outbound), None) => Self::from_node(outbound.get("proxy")?)?,
++                _ => return None,
++            };
++            // 自定义 DNS 只影响“怎么解析代理自己的域名”，这里做不到，仍由内核处理；
++            // 代理填的是 IP 时用不到解析，不受影响
++            let plain_dns = !network.doh && network.dns_servers.is_empty() && network.ipv6.is_none();
++            let is_ip = upstream.host.parse::<std::net::IpAddr>().is_ok();
++            return (plain_dns || is_ip).then_some(upstream);
++        }
++        let url = url::Url::parse(raw).ok()?;
++        if !matches!(url.scheme(), "socks5" | "socks5h") {
++            return None;
++        }
++        let decode = |text: &str| urlencoding::decode(text).ok().map(|text| text.into_owned());
++        let auth = if url.username().is_empty() {
++            None
++        } else {
++            Some((decode(url.username())?, decode(url.password().unwrap_or_default())?))
++        };
++        Self::new(url.host_str()?, url.port()?, auth)
++    }
++
++    /// 从代理管理的节点内容识别。
++    fn from_node(node: &serde_json::Value) -> Option<Self> {
++        let plain = node["type"] == "socks5"
++            && node["tls"] != true
++            && node["dialer-proxy"].as_str().is_none_or(str::is_empty)
++            // 指定了网卡等特殊出站方式的，只有内核支持
++            && node["interface-name"].is_null()
++            && node["routing-mark"].is_null();
++        if !plain {
++            return None;
++        }
++        let user = node["username"].as_str().filter(|user| !user.is_empty());
++        let auth = user.map(|user| (user.into(), node["password"].as_str().unwrap_or_default().into()));
++        Self::new(node["server"].as_str()?, u16::try_from(node["port"].as_u64()?).ok()?, auth)
++    }
++
++    /// 校验并构造。协议规定用户名和密码各不超过 255 字节，且用户名不能为空。
++    pub fn new(host: &str, port: u16, auth: Option<(String, String)>) -> Option<Self> {
++        let host = host.trim_start_matches('[').trim_end_matches(']');
++        let valid = !host.is_empty()
++            && port != 0
++            && auth.as_ref().is_none_or(|(user, password)| {
++                (1..=255).contains(&user.len()) && password.len() <= 255
++            });
++        valid.then(|| Self { host: host.into(), port, auth })
++    }
++
++    /// 还原成代理链接，供只认链接的地方使用。含密码，只能在内存里传递。
++    pub fn to_url(&self) -> String {
++        let auth = self.auth.as_ref().map_or(String::new(), |(user, password)| {
++            format!("{}:{}@", urlencoding::encode(user), urlencoding::encode(password))
++        });
++        // IPv6 地址在链接里必须带方括号
++        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
++        format!("socks5h://{auth}{host}:{}", self.port)
++    }
++
++    /// 与代理完成连接、协商和认证，停在“还没指定目标”的状态。
++    ///
++    /// `pipelined` 为真时把协商和认证一次发出，少等一个来回。我们只声明一种认证方式，
++    /// 服务器没有别的选择，所以不必等它答复；个别代理不接受时由调用方改回逐步发送。
++    async fn dial(&self, pipelined: bool) -> Result<TcpStream, &'static str> {
++        tokio::time::timeout(DIAL_TIMEOUT, self.handshake(pipelined)).await.unwrap_or_else(|_| {
++            log_failure("handshake", "timeout");
++            Err(CONNECT_FAILED)
++        })
++    }
++
++    /// `dial` 的主体，不含时限。
++    async fn handshake(&self, pipelined: bool) -> Result<TcpStream, &'static str> {
++        // 统一记录是哪一步断的，便于区分“端口不通”和“连上后被踢”
++        let failed = |stage: &'static str| {
++            move |error: std::io::Error| {
++                log_failure(stage, error.kind());
++                CONNECT_FAILED
++            }
++        };
++        let mut stream =
++            TcpStream::connect((self.host.as_str(), self.port)).await.map_err(failed("tcp_connect"))?;
++        // 都是很小的包，攒着不发会平白多等几十毫秒
++        let _ = stream.set_nodelay(true);
++        let method = if self.auth.is_some() { 2 } else { 0 };
++        let greeting = [5, 1, method];
++        let login = self.auth.as_ref().map(|(user, password)| {
++            let mut bytes = vec![1, user.len() as u8];
++            bytes.extend_from_slice(user.as_bytes());
++            bytes.push(password.len() as u8);
++            bytes.extend_from_slice(password.as_bytes());
++            bytes
++        });
++        let first = match &login {
++            Some(login) if pipelined => [&greeting[..], login].concat(),
++            _ => greeting.to_vec(),
++        };
++        let mut reply = [0; 2];
++        stream.write_all(&first).await.map_err(failed("greeting"))?;
++        stream.read_exact(&mut reply).await.map_err(failed("greeting"))?;
++        if reply != [5, method] {
++            log_failure("method", reply[1]);
++            // 第一个字节不是 5，说明对面根本不是 SOCKS5，不能怪密码
++            return Err(if reply[0] == 5 { AUTH_FAILED } else { CONNECT_FAILED });
++        }
++        if let Some(login) = &login {
++            if !pipelined {
++                stream.write_all(login).await.map_err(failed("login"))?;
++            }
++            stream.read_exact(&mut reply).await.map_err(failed("login"))?;
++            if reply[1] != 0 {
++                log_failure("login", reply[1]);
++                return Err(AUTH_FAILED);
++            }
++        }
++        Ok(stream)
++    }
++}
++
++/// 指定目标失败的原因，决定下一步怎么办。
++enum OpenError {
++    /// 连接已经断了，换一条再试
++    Stale,
++    /// 在时限内没有答复
++    Timeout,
++    /// 代理明确答复连不上目标；`true` 表示可能是临时的，值得再试
++    Refused(bool),
++}
++
++/// 在已认证的连接上指定目标网站。
++async fn open(
++    stream: &mut TcpStream,
++    host: &str,
++    port: u16,
++    limit: Duration,
++) -> Result<(), OpenError> {
++    let mut request = vec![5, 1, 0];
++    match host.parse::<std::net::IpAddr>() {
++        Ok(std::net::IpAddr::V4(ip)) => {
++            request.push(1);
++            request.extend_from_slice(&ip.octets());
++        }
++        Ok(std::net::IpAddr::V6(ip)) => {
++            request.push(4);
++            request.extend_from_slice(&ip.octets());
++        }
++        // 域名原样交给代理解析：本机查 DNS 会暴露要访问的网站，结果也可能被污染
++        Err(_) => {
++            let length = u8::try_from(host.len()).map_err(|_| OpenError::Refused(false))?;
++            request.extend_from_slice(&[3, length]);
++            request.extend_from_slice(host.as_bytes());
++        }
++    }
++    request.extend_from_slice(&port.to_be_bytes());
++    let exchange = async {
++        stream.write_all(&request).await?;
++        let mut head = [0; 4];
++        stream.read_exact(&mut head).await?;
++        // 答复里带的地址用不到，但必须读完，否则会混进网页数据
++        let rest = match head[3] {
++            1 => 6,
++            4 => 18,
++            _ => stream.read_u8().await? as usize + 2,
++        };
++        stream.read_exact(&mut vec![0; rest]).await?;
++        Ok::<_, std::io::Error>(head[1])
++    };
++    match tokio::time::timeout(limit, exchange).await {
++        Ok(Ok(0)) => Ok(()),
++        Ok(Ok(code)) => {
++            log_failure("open", code);
++            // 2 是代理禁止访问，7、8 是不支持这种请求，再试也一样；其余多是代理一时连不上
++            Err(OpenError::Refused(!matches!(code, 2 | 7 | 8)))
++        }
++        Ok(Err(error)) => {
++            log_failure("open", error.kind());
++            Err(OpenError::Stale)
++        }
++        Err(_) => {
++            log_failure("open", "timeout");
++            Err(OpenError::Timeout)
++        }
++    }
++}
++
++/// 一次尝试失败的结果：错误码，以及换一条连接再试有没有意义。
++struct Failure {
++    code: &'static str,
++    retry: bool,
++}
++
++/// 补充一轮备用连接后，补充任务接下来该做什么。
++enum Refill {
++    /// 正常，等下一次取用或定期检查
++    Wait,
++    /// 代理正在出错，稍等再试，不要猛连
++    Rest,
++    /// 很久没人用了，或密码不对，任务结束
++    Stop,
++}
++
++/// 一个代理的连接池；丢弃后补充任务会自己结束，备用连接随之断开。
++pub struct Pool {
++    upstream: Upstream,
++    /// 保留多少条备用连接；0 表示每次都现连
++    size: usize,
++    /// 已认证的备用连接及其建立时间，先进先出
++    idle: Mutex<VecDeque<(TcpStream, Instant)>>,
++    /// 是否已经用逐步发送成功过。第一次总是逐步发送：密码填错时只会被代理记一次失败
++    verified: AtomicBool,
++    /// “协商和认证一次发出”连续失败的次数
++    strikes: AtomicU8,
++    last_used: Mutex<Instant>,
++    /// 取走备用连接后唤醒补充任务
++    refill: Arc<Notify>,
++    /// 补充任务是否在运行
++    filling: Arc<AtomicBool>,
++}
++
++impl Pool {
++    /// 建立一个空的连接池；第一次使用时才会真正去连代理。
++    pub fn new(upstream: Upstream, size: usize) -> Arc<Self> {
++        Arc::new(Self {
++            upstream,
++            size,
++            idle: Mutex::default(),
++            verified: AtomicBool::new(false),
++            strikes: AtomicU8::new(0),
++            last_used: Mutex::new(Instant::now()),
++            refill: Arc::default(),
++            filling: Arc::default(),
++        })
++    }
++
++    /// 先确认代理可用，并开始准备备用连接。账号密码错误能当场发现。
++    pub async fn verify(self: &Arc<Self>) -> Result<(), String> {
++        let stream = self.dial().await?;
++        lock(&self.idle).push_back((stream, Instant::now()));
++        self.wake();
++        Ok(())
++    }
++
++    /// 经代理连到目标。代理偶尔断开、拒绝或没反应时自动换连接再试。
++    ///
++    /// 这时还没有发送任何用户数据，所以重试对所有请求都安全，不会重复执行。
++    pub async fn tunnel(self: &Arc<Self>, host: &str, port: u16) -> Result<TcpStream, String> {
++        let attempts = async {
++            let mut last = CONNECT_FAILED;
++            for delay in ATTEMPT_DELAYS {
++                tokio::time::sleep(delay).await;
++                match self.attempt(host, port).await {
++                    Ok(stream) => return Ok(stream),
++                    Err(Failure { code, retry: true }) => last = code,
++                    Err(Failure { code, .. }) => return Err(code),
++                }
++            }
++            Err(last)
++        };
++        tokio::time::timeout(TOTAL_TIMEOUT, attempts)
++            .await
++            .unwrap_or(Err(TIMED_OUT))
++            .map_err(str::to_string)
++    }
++
++    /// 尝试一次：先用备用连接，断了的跳过，都没有就现连。
++    async fn attempt(self: &Arc<Self>, host: &str, port: u16) -> Result<TcpStream, Failure> {
++        while let Some(mut stream) = self.take() {
++            match open(&mut stream, host, port, SPARE_TIMEOUT).await {
++                Ok(()) => return Ok(stream),
++                Err(OpenError::Refused(retry)) => return Err(Failure { code: TARGET_FAILED, retry }),
++                // 备用连接断开很正常，不算一次失败
++                Err(OpenError::Stale | OpenError::Timeout) => {}
++            }
++        }
++        // 密码错误再试也没用，还可能被代理商封禁
++        let mut stream =
++            self.dial().await.map_err(|code| Failure { code, retry: code != AUTH_FAILED })?;
++        // 首次登录刚成功，马上开始准备备用连接，不等下一次定期检查
++        self.wake();
++        match open(&mut stream, host, port, OPEN_TIMEOUT).await {
++            Ok(()) => Ok(stream),
++            Err(OpenError::Stale) => Err(Failure { code: CONNECT_FAILED, retry: true }),
++            Err(OpenError::Timeout) => Err(Failure { code: TARGET_FAILED, retry: true }),
++            Err(OpenError::Refused(retry)) => Err(Failure { code: TARGET_FAILED, retry }),
++        }
++    }
++
++    /// 新建一条已认证的连接；“一次发出”不被接受时，改回逐步发送。
++    async fn dial(&self) -> Result<TcpStream, &'static str> {
++        let pipelined = self.verified.load(Ordering::Relaxed)
++            && self.strikes.load(Ordering::Relaxed) < PIPELINE_STRIKES;
++        if pipelined {
++            if let Ok(stream) = self.upstream.dial(true).await {
++                self.strikes.store(0, Ordering::Relaxed);
++                return Ok(stream);
++            }
++        }
++        let stream = self.upstream.dial(false).await?;
++        self.verified.store(true, Ordering::Relaxed);
++        if pipelined {
++            // 逐步发送能成功，才可能是“一次发出”的问题；只失败一次也许是网络抖动，先记着
++            self.strikes.fetch_add(1, Ordering::Relaxed);
++        }
++        Ok(stream)
++    }
++
++    /// 去掉放太久的备用连接，返回剩余数量。
++    fn prune(&self) -> usize {
++        let mut idle = lock(&self.idle);
++        idle.retain(|(_, since)| since.elapsed() < MAX_IDLE);
++        idle.len()
++    }
++
++    /// 取一条还新鲜的备用连接，并让补充任务补上。
++    fn take(self: &Arc<Self>) -> Option<TcpStream> {
++        *lock(&self.last_used) = Instant::now();
++        self.prune();
++        let stream = lock(&self.idle).pop_front().map(|(stream, _)| stream);
++        self.wake();
++        stream
++    }
++
++    /// 唤醒补充任务；没有在运行就启动一个。
++    fn wake(self: &Arc<Self>) {
++        if self.size == 0 {
++            return;
++        }
++        self.refill.notify_one();
++        if !self.filling.swap(true, Ordering::AcqRel) {
++            tokio::spawn(keep_filled(Arc::downgrade(self), self.refill.clone(), Filling(self.filling.clone())));
++        }
++    }
++
++    /// 补充一轮备用连接。
++    async fn fill_once(&self) -> Refill {
++        let ready = self.prune();
++        if lock(&self.last_used).elapsed() >= QUIET_AFTER {
++            // 剩下的放到过期再关，期间有新请求还能用上
++            return if ready == 0 { Refill::Stop } else { Refill::Wait };
++        }
++        // 第一次连接由真正的请求去做，它会把密码错误报给用户；这里抢先试只会多失败几次
++        if !self.verified.load(Ordering::Relaxed) {
++            return Refill::Wait;
++        }
++        let missing = self.size.saturating_sub(ready);
++        let mut outcome = Refill::Wait;
++        for result in futures_util::future::join_all((0..missing).map(|_| self.dial())).await {
++            match result {
++                Ok(stream) => lock(&self.idle).push_back((stream, Instant::now())),
++                // 不再反复尝试登录，等用户改好密码（改密码后会换成新的连接池）
++                Err(AUTH_FAILED) => return Refill::Stop,
++                Err(_) => outcome = Refill::Rest,
++            }
++        }
++        outcome
++    }
++
++    /// 是否已经没人用、可以清掉。
++    fn is_abandoned(self: &Arc<Self>) -> bool {
++        Arc::strong_count(self) == 1 && lock(&self.last_used).elapsed() >= QUIET_AFTER
++    }
++}
++
++/// 补充任务的运行标记；任务无论正常结束还是被中止，都会改回“没在运行”。
++struct Filling(Arc<AtomicBool>);
++
++impl Drop for Filling {
++    /// 不清掉标记的话，这个代理就再也不会有备用连接了。
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::Release);
++    }
++}
++
++/// 持续补充备用连接。只弱引用连接池：没人用这个代理了，任务就自己结束。
++async fn keep_filled(weak: Weak<Pool>, refill: Arc<Notify>, _running: Filling) {
++    loop {
++        // 只在补充的那一刻持有连接池，等待期间不占着，别人丢弃它时才能真正释放
++        let outcome = {
++            let Some(pool) = weak.upgrade() else { return };
++            pool.fill_once().await
++        };
++        match outcome {
++            // 没人取用时，也要定期醒来换掉放太久的
++            Refill::Wait => {
++                let _ = tokio::time::timeout(Duration::from_secs(2), refill.notified()).await;
++            }
++            Refill::Rest => tokio::time::sleep(Duration::from_secs(2)).await,
++            Refill::Stop => return,
++        }
++    }
++}
++
++/// 各代理共用的连接池。多个账号绑同一个代理时共用一个，备用连接不会成倍增加。
++static POOLS: LazyLock<Mutex<Vec<Arc<Pool>>>> = LazyLock::new(Mutex::default);
++
++/// 取某个代理的共用连接池；换了地址或密码就是另一个代理。
++pub fn shared(upstream: Upstream) -> Arc<Pool> {
++    let mut pools = lock(&POOLS);
++    if let Some(pool) = pools.iter().find(|pool| pool.upstream == upstream) {
++        return pool.clone();
++    }
++    // 顺手清掉没人用的，包括改密码前的旧代理，密码不长期留在内存里
++    pools.retain(|pool| !pool.is_abandoned());
++    let pool = Pool::new(upstream, SHARED_SIZE);
++    pools.push(pool.clone());
++    pool
++}
++
++#[cfg(test)]
++pub(crate) mod tests {
++    use super::*;
++    use std::sync::atomic::AtomicUsize;
++    use tokio::net::TcpListener;
++
++    /// 测试代理的脾气。计数类的用完即恢复正常。
++    #[derive(Default)]
++    pub(crate) struct Mood {
++        /// 不接受“一次发出”
++        pub strict: bool,
++        /// 前几个连接一连上就断
++        pub drop_dials: AtomicUsize,
++        /// 认证后立刻断开几次，模拟备用连接被代理踢掉
++        pub drop_idle: AtomicUsize,
++        /// 前几次答复“连不上目标”
++        pub refuse: AtomicUsize,
++        /// 真的去连目标；为假时原样返回收到的数据
++        pub forward: bool,
++        /// 目标答复一次后就把连接掐断，模拟代理限制连接时长
++        pub cut_after_reply: bool,
++    }
++
++    /// 测试代理的记录。
++    pub(crate) struct Proxy {
++        pub port: u16,
++        /// 收到过的连接数
++        pub dials: Arc<AtomicUsize>,
++        /// 收到过的目标
++        pub targets: Arc<Mutex<Vec<String>>>,
++    }
++
++    /// 还有剩余次数就减一并返回真。
++    fn spend(count: &AtomicUsize) -> bool {
++        count.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok()
++    }
++
++    /// 起一个测试用 SOCKS5 代理，账号 `demo`，密码 `p@ss:1`。
++    pub(crate) async fn proxy(mood: Mood) -> Proxy {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let (dials, targets) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
++        let (count, seen, mood) = (dials.clone(), targets.clone(), Arc::new(mood));
++        tokio::spawn(async move {
++            while let Ok((stream, _)) = listener.accept().await {
++                count.fetch_add(1, Ordering::SeqCst);
++                if !spend(&mood.drop_dials) {
++                    tokio::spawn(serve(stream, mood.clone(), seen.clone()));
++                }
++            }
++        });
++        Proxy { port, dials, targets }
++    }
++
++    /// 处理测试代理的一个连接；中途出错说明客户端走了，直接结束。
++    async fn serve(mut stream: TcpStream, mood: Arc<Mood>, seen: Arc<Mutex<Vec<String>>>) -> Option<()> {
++        let mut greeting = [0; 64];
++        let size = stream.read(&mut greeting).await.ok()?;
++        // 严格的代理只收协商的三个字节，后面还跟着数据就断开
++        if size < 3 || (mood.strict && size > 3) {
++            return None;
++        }
++        if greeting[2] != 2 {
++            return stream.write_all(&[5, 255]).await.ok();
++        }
++        stream.write_all(&[5, 2]).await.ok()?;
++        let mut login = greeting[3..size].to_vec();
++        if login.is_empty() {
++            let mut buffer = [0; 64];
++            let size = stream.read(&mut buffer).await.ok()?;
++            login = buffer[..size].to_vec();
++        }
++        let good = login == b"\x01\x04demo\x06p@ss:1";
++        stream.write_all(&[1, u8::from(!good)]).await.ok()?;
++        if !good || spend(&mood.drop_idle) {
++            return None;
++        }
++        let mut head = [0; 4];
++        stream.read_exact(&mut head).await.ok()?;
++        let host = if head[3] == 1 {
++            let mut ip = [0; 4];
++            stream.read_exact(&mut ip).await.ok()?;
++            std::net::Ipv4Addr::from(ip).to_string()
++        } else {
++            let mut name = vec![0; stream.read_u8().await.ok()? as usize];
++            stream.read_exact(&mut name).await.ok()?;
++            String::from_utf8(name).ok()?
++        };
++        let port = stream.read_u16().await.ok()?;
++        // 名字以 blocked 开头的目标永远被禁止
++        let code = if host.starts_with("blocked") { 2 } else { u8::from(spend(&mood.refuse)) * 5 };
++        seen.lock().unwrap().push(host.clone());
++        stream.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await.ok()?;
++        if code != 0 {
++            return None;
++        }
++        if !mood.forward {
++            let (mut read, mut write) = stream.split();
++            return tokio::io::copy(&mut read, &mut write).await.ok().map(drop);
++        }
++        let mut target = TcpStream::connect((host.as_str(), port)).await.ok()?;
++        if !mood.cut_after_reply {
++            return tokio::io::copy_bidirectional(&mut stream, &mut target).await.ok().map(drop);
++        }
++        let mut buffer = vec![0; 64 * 1024];
++        let mut replied = false;
++        loop {
++            tokio::select! {
++                size = stream.read(&mut buffer) => {
++                    let size = size.ok().filter(|size| *size > 0)?;
++                    // 已经答复过还来第二个请求：不转发也不答复，直接掐断
++                    if replied { return None; }
++                    target.write_all(&buffer[..size]).await.ok()?;
++                }
++                data = read_some(&mut target) => {
++                    let data = data?;
++                    stream.write_all(&data).await.ok()?;
++                    replied = true;
++                }
++            }
++        }
++    }
++
++    /// 读一段目标返回的数据；断开时返回空。
++    async fn read_some(target: &mut TcpStream) -> Option<Vec<u8>> {
++        let mut buffer = vec![0; 64 * 1024];
++        let size = target.read(&mut buffer).await.ok().filter(|size| *size > 0)?;
++        buffer.truncate(size);
++        Some(buffer)
++    }
++
++    /// 指向测试代理的上游。
++    pub(crate) fn upstream(port: u16, password: &str) -> Upstream {
++        Upstream::new("127.0.0.1", port, Some(("demo".into(), password.into()))).unwrap()
++    }
++
++    /// 确认隧道真的通：发出去的数据原样回来。
++    async fn echoes(stream: &mut TcpStream) -> bool {
++        let mut echo = [0; 5];
++        stream.write_all(b"hello").await.is_ok()
++            && stream.read_exact(&mut echo).await.is_ok()
++            && &echo == b"hello"
++    }
++
++    /// 正常代理和不接受“一次发出”的代理都能用；域名原样交给代理解析。
++    #[tokio::test]
++    async fn lenient_and_strict_proxies_both_work() {
++        for strict in [false, true] {
++            let server = proxy(Mood { strict, ..Mood::default() }).await;
++            let pool = Pool::new(upstream(server.port, "p@ss:1"), 2);
++            for _ in 0..8 {
++                let mut stream = pool.tunnel("chatgpt.com", 443).await.unwrap();
++                assert!(echoes(&mut stream).await, "strict={strict}");
++            }
++            assert!(server.targets.lock().unwrap().iter().all(|host| host == "chatgpt.com"));
++        }
++    }
++
++    /// 握手被掐断、代理一时连不上目标：自动重试，请求方完全无感。
++    #[tokio::test]
++    async fn transient_failures_are_retried() {
++        for mood in [
++            Mood { drop_dials: AtomicUsize::new(2), ..Mood::default() },
++            Mood { drop_idle: AtomicUsize::new(2), ..Mood::default() },
++            Mood { refuse: AtomicUsize::new(2), ..Mood::default() },
++        ] {
++            let server = proxy(mood).await;
++            let mut stream = Pool::new(upstream(server.port, "p@ss:1"), 0).tunnel("chatgpt.com", 443).await.unwrap();
++            assert!(echoes(&mut stream).await);
++            assert_eq!(server.dials.load(Ordering::SeqCst), 3);
++        }
++    }
++
++    /// 一直失败时给出能区分的原因；密码错误和被禁止的目标只试一次。
++    #[tokio::test]
++    async fn permanent_failures_are_told_apart() {
++        let server = proxy(Mood::default()).await;
++        let wrong = Pool::new(upstream(server.port, "wrong"), 2);
++        assert_eq!(wrong.tunnel("chatgpt.com", 443).await.err().as_deref(), Some(AUTH_FAILED));
++        // 给补充任务一点时间，确认它不会偷偷再去试密码
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        assert_eq!(server.dials.load(Ordering::SeqCst), 1);
++
++        let good = Pool::new(upstream(server.port, "p@ss:1"), 0);
++        assert_eq!(good.tunnel("blocked.test", 443).await.err().as_deref(), Some(TARGET_FAILED));
++        assert_eq!(server.dials.load(Ordering::SeqCst), 2);
++
++        let down = proxy(Mood { drop_dials: AtomicUsize::new(usize::MAX), ..Mood::default() }).await;
++        let error = Pool::new(upstream(down.port, "p@ss:1"), 0).tunnel("chatgpt.com", 443).await.err();
++        assert_eq!(error.as_deref(), Some(CONNECT_FAILED));
++        assert_eq!(down.dials.load(Ordering::SeqCst), ATTEMPT_DELAYS.len());
++    }
++
++    /// 备用连接被代理断开后自动换新的，而且不占用重试次数。
++    #[tokio::test]
++    async fn stale_spares_are_replaced() {
++        let server = proxy(Mood { drop_idle: AtomicUsize::new(6), ..Mood::default() }).await;
++        let pool = Pool::new(upstream(server.port, "p@ss:1"), 4);
++        pool.verify().await.unwrap();
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        for _ in 0..6 {
++            let mut stream = pool.tunnel("chatgpt.com", 443).await.unwrap();
++            assert!(echoes(&mut stream).await);
++        }
++    }
++
++    /// 同一个代理共用一个池；连接池丢弃后补充任务结束，备用连接断开。
++    #[tokio::test]
++    async fn pools_are_shared_and_stop_when_dropped() {
++        let server = proxy(Mood::default()).await;
++        let first = shared(upstream(server.port, "p@ss:1"));
++        assert!(Arc::ptr_eq(&first, &shared(upstream(server.port, "p@ss:1"))));
++        assert!(!Arc::ptr_eq(&first, &shared(upstream(server.port, "changed"))));
++
++        let pool = Pool::new(upstream(server.port, "p@ss:1"), 2);
++        pool.verify().await.unwrap();
++        let (filling, weak) = (pool.filling.clone(), Arc::downgrade(&pool));
++        assert!(filling.load(Ordering::SeqCst));
++        drop(pool);
++        tokio::time::sleep(Duration::from_millis(2300)).await;
++        assert!(weak.upgrade().is_none() && !filling.load(Ordering::SeqCst));
++    }
++
++    /// 只接管单个普通 SOCKS5；其他协议、代理组、带前置代理的都交给内核。
++    #[test]
++    fn only_plain_socks5_is_recognised() {
++        let parsed = Upstream::parse("socks5://demo:p%40ss%3A1@1.2.3.4:1080").unwrap();
++        assert!(parsed == Upstream::new("1.2.3.4", 1080, Some(("demo".into(), "p@ss:1".into()))).unwrap());
++        assert!(Upstream::parse("socks5://1.2.3.4:1080").unwrap().auth.is_none());
++        for raw in ["http://1.2.3.4:8080", "vless://id@1.2.3.4:443", "socks5://1.2.3.4", "cockpit-proxy://broken"] {
++            assert!(Upstream::parse(raw).is_none(), "{raw}");
++        }
++        let node = serde_json::json!({"type":"socks5","server":"1.2.3.4","port":1080,"username":"demo","password":"p@ss:1"});
++        assert!(Upstream::from_node(&node).unwrap() == parsed);
++        for (key, value) in [("tls", serde_json::json!(true)), ("dialer-proxy", serde_json::json!("other")), ("type", serde_json::json!("http"))] {
++            let mut other = node.clone();
++            other[key] = value;
++            assert!(Upstream::from_node(&other).is_none(), "{key}");
++        }
++    }
++
++    /// 还原成链接后再解析，内容不变；特殊字符和 IPv6 都不会弄错。
++    #[test]
++    fn urls_round_trip() {
++        for (host, auth) in [("1.2.3.4", Some(("a@b", "p:/?#%"))), ("::1", None), ("proxy.test", Some(("u", "")))] {
++            let auth = auth.map(|(user, password)| (user.to_string(), password.to_string()));
++            let upstream = Upstream::new(host, 1080, auth).unwrap();
++            assert!(Upstream::parse(&upstream.to_url()).unwrap() == upstream, "{host}");
++        }
++    }
++}
 diff --git a/src-tauri/src/modules/codex_subscription_refresh.rs b/src-tauri/src/modules/codex_subscription_refresh.rs
 index 58f0234..eacf88e 100644
 --- a/src-tauri/src/modules/codex_subscription_refresh.rs
@@ -8820,10 +10176,10 @@ index a5df0a5..4871bae 100644
          Some(parts) => parts,
          None => return email.to_string(),
 diff --git a/src-tauri/src/modules/mod.rs b/src-tauri/src/modules/mod.rs
-index d14c507..ec4491c 100644
+index d14c507..bc8064a 100644
 --- a/src-tauri/src/modules/mod.rs
 +++ b/src-tauri/src/modules/mod.rs
-@@ -118,12 +118,14 @@ pub mod codex_instance;
+@@ -118,12 +118,15 @@ pub mod codex_instance;
  pub mod codex_profile_copy;
  pub mod codex_local_access;
  pub(crate) mod codex_remote_service;
@@ -8835,14 +10191,20 @@ index d14c507..ec4491c 100644
  pub mod codex_managed_model_catalog_version;
  pub mod codex_oauth;
 +mod codex_oauth_relay;
++mod codex_socks_dialer;
  pub mod authorization_browser;
  pub(crate) mod codex_provider_protocol;
  pub(crate) mod codex_provider_discovered_models;
 diff --git a/src-tauri/src/modules/oauth.rs b/src-tauri/src/modules/oauth.rs
-index a523fc0..8652f90 100644
+index a523fc0..4851c5c 100644
 --- a/src-tauri/src/modules/oauth.rs
 +++ b/src-tauri/src/modules/oauth.rs
-@@ -71,7 +71,8 @@ const REFRESH_TRANSPORT_ERROR_PREFIX: &str = "[transient_transport]";
+@@ -67,11 +67,12 @@ pub(crate) fn oauth_client_config(
+     Ok((CLIENT_ID, CLIENT_SECRET, key))
+ }
+ 
+-const REFRESH_TRANSPORT_ERROR_PREFIX: &str = "[transient_transport]";
++pub(crate) const REFRESH_TRANSPORT_ERROR_PREFIX: &str = "[transient_transport]";
  
  pub(crate) fn format_refresh_transport_error(context: &str, error: reqwest::Error) -> String {
      if error.is_timeout() || error.is_connect() || error.is_body() || error.is_request() {
@@ -8891,10 +10253,10 @@ index 872138a..9f3996a 100644
          Ok(path) => path,
          Err(_) => return TrayLayoutConfig::default(),
 diff --git a/src-tauri/src/utils/http.rs b/src-tauri/src/utils/http.rs
-index 309d1c8..f3d2035 100644
+index 309d1c8..dde1cbc 100644
 --- a/src-tauri/src/utils/http.rs
 +++ b/src-tauri/src/utils/http.rs
-@@ -1,4 +1,80 @@
+@@ -1,4 +1,92 @@
  use reqwest::Client;
 +use std::{borrow::Cow, time::Duration};
 +
@@ -8931,6 +10293,14 @@ index 309d1c8..f3d2035 100644
 +pub(crate) async fn send_with_retry(
 +    request: reqwest::RequestBuilder,
 +) -> Result<reqwest::Response, reqwest::Error> {
++    send_with_retry_while(request, || true).await
++}
++
++/// 同 `send_with_retry`；每次失败后先问 `worthwhile`，返回假就不再重试。
++pub(crate) async fn send_with_retry_while(
++    request: reqwest::RequestBuilder,
++    worthwhile: impl Fn() -> bool,
++) -> Result<reqwest::Response, reqwest::Error> {
 +    let (client, request) = request.build_split();
 +    let request = request?;
 +    let started = std::time::Instant::now();
@@ -8938,7 +10308,11 @@ index 309d1c8..f3d2035 100644
 +        // 流式请求体无法复制，只能发一次
 +        let Some(copy) = request.try_clone() else { break };
 +        match client.execute(copy).await {
-+            Err(error) if can_retry(&error, request.method()) && started.elapsed() < RETRY_BUDGET => {
++            Err(error)
++                if can_retry(&error, request.method())
++                    && started.elapsed() < RETRY_BUDGET
++                    && worthwhile() =>
++            {
 +                tokio::time::sleep(delay).await;
 +            }
 +            result => return result,
@@ -8975,7 +10349,7 @@ index 309d1c8..f3d2035 100644
  
  pub(crate) fn account_proxy_builder() -> reqwest::ClientBuilder {
      let builder = Client::builder();
-@@ -23,7 +99,7 @@ pub fn create_client_with_proxy(
+@@ -23,7 +111,7 @@ pub fn create_client_with_proxy(
      let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) else {
          return Ok(create_client(timeout_secs));
      };
@@ -8984,7 +10358,7 @@ index 309d1c8..f3d2035 100644
          .map_err(|error| format!("账号独立代理地址无效: {}", error))?;
      Client::builder()
          .timeout(std::time::Duration::from_secs(timeout_secs))
-@@ -47,14 +123,18 @@ pub(crate) fn apply_platform_proxy(
+@@ -47,14 +135,18 @@ pub(crate) fn apply_platform_proxy(
          return Ok(builder.no_proxy().proxy(proxy));
      }
      let config = crate::modules::config::get_user_config();
@@ -9005,7 +10379,7 @@ index 309d1c8..f3d2035 100644
          .map_err(|_| "PROXY_INVALID_URL".to_owned())?;
      let bypass = crate::modules::codex_protocol::merge_local_no_proxy(no_proxy);
      Ok(builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_string(&bypass))))
-@@ -73,3 +153,87 @@ pub(crate) fn create_platform_client_with_proxy(
+@@ -73,3 +165,87 @@ pub(crate) fn create_platform_client_with_proxy(
              .map_err(|error| error.to_string()),
      }
  }
@@ -9094,7 +10468,7 @@ index 309d1c8..f3d2035 100644
 +    }
 +}
 diff --git a/src/App.tsx b/src/App.tsx
-index 0e514be..2df0962 100644
+index 0e514be..06f27c2 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
 @@ -16,7 +16,6 @@ import {
@@ -9119,18 +10493,19 @@ index 0e514be..2df0962 100644
  import { useAutoRefresh } from './hooks/useAutoRefresh';
  import { listenForCodebuddyRateLimitQueries } from './utils/workbuddyLogLimits';
  import { useCodexQuotaSync } from './hooks/useCodexQuotaSync';
-@@ -75,8 +71,8 @@ import { useSideNavLayoutStore } from './stores/useSideNavLayoutStore';
+@@ -75,8 +71,9 @@ import { useSideNavLayoutStore } from './stores/useSideNavLayoutStore';
  import { usePlatformLayoutStore } from './stores/usePlatformLayoutStore';
  import { initializeClassicSidebar } from './utils/classicSidebarStartup';
  import { antigravityAppPathTarget, getAntigravityRuntimeTarget, normalizeAntigravityRuntimeTarget, resolveAntigravityStartupTarget, setAntigravityRuntimeTarget } from './utils/antigravityRuntimeTarget';
 -import { useTopRightAdStore } from './stores/useTopRightAdStore';
 -import { useSponsorStore } from './stores/useSponsorStore';
 +import { useSharedPoolAccountSync } from './hooks/useSharedPoolAccountSync';
++import { useCodexQuotaRefreshProgressSync } from './hooks/useCodexQuotaRefreshProgress';
 +import { isEntryPage } from './types/platform';
  import { useRemoteConfigStore } from './stores/useRemoteConfigStore';
  import type { UpdateCheckResult, UpdateInfo } from './components/UpdateNotification';
  import type {
-@@ -431,7 +427,6 @@ function getTraeAppPath(config: GeneralConfig, app: TraePlatformApp): string {
+@@ -431,7 +428,6 @@ function getTraeAppPath(config: GeneralConfig, app: TraePlatformApp): string {
    }
  }
  
@@ -9138,15 +10513,16 @@ index 0e514be..2df0962 100644
  const REMOTE_CONFIG_FALLBACK_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
  const EXTERNAL_IMPORT_DEDUPE_WINDOW_MS = 30 * 1000;
  
-@@ -719,6 +714,7 @@ function isWindowsPlatform(): boolean {
+@@ -719,6 +715,8 @@ function isWindowsPlatform(): boolean {
  }
  
  function MainApp() {
 +  useSharedPoolAccountSync();
++  useCodexQuotaRefreshProgressSync();
    const { t } = useTranslation();
    const isLinux = /^linux\b/i.test(navigator.platform);
    const sideNavLayoutMode = useSideNavLayoutStore((state) => state.mode);
-@@ -783,7 +779,8 @@ function MainApp() {
+@@ -783,7 +781,8 @@ function MainApp() {
    const [page, setCurrentPage] = useState<Page>(() => {
      try {
        const saved = normalizeStoredActivePage(localStorage.getItem(ACTIVE_PAGE_STORAGE_KEY));
@@ -9156,7 +10532,7 @@ index 0e514be..2df0962 100644
          return saved;
        }
        localStorage.removeItem(ACTIVE_PAGE_STORAGE_KEY);
-@@ -794,7 +791,7 @@ function MainApp() {
+@@ -794,7 +793,7 @@ function MainApp() {
      const preferred = normalizeStartupPagePreference(preference);
      const antigravityTarget = resolveAntigravityStartupTarget(preference);
      if (antigravityTarget) setAntigravityRuntimeTarget(antigravityTarget);
@@ -9165,7 +10541,7 @@ index 0e514be..2df0962 100644
    }, []);
    const setPage = useMainWindowNavigation(setCurrentPage, applyStartupPreference);
    const isCodexSuitePage = page === 'codex' || page === 'codex-api-service';
-@@ -913,20 +910,7 @@ function MainApp() {
+@@ -913,20 +912,7 @@ function MainApp() {
    const updatePromptPolicyRef = useRef(new UpdatePromptPolicy());
    const externalImportHandledAtRef = useRef<Map<string, number>>(new Map());
    const { showModal, closeModal } = useGlobalModal();
@@ -9186,7 +10562,7 @@ index 0e514be..2df0962 100644
    const trayRefreshInFlightRef = useRef(false);
    const openPlatformLayoutModal = useCallback(() => {
      setPlatformLayoutRequestedGroupId(null);
-@@ -1206,48 +1190,6 @@ function MainApp() {
+@@ -1206,48 +1192,6 @@ function MainApp() {
      };
    }, []);
  
@@ -9235,7 +10611,7 @@ index 0e514be..2df0962 100644
    useEffect(() => {
      let disposed = false;
      let timer: number | null = null;
-@@ -1281,27 +1223,6 @@ function MainApp() {
+@@ -1281,27 +1225,6 @@ function MainApp() {
      };
    }, [fetchRemoteConfigState]);
  
@@ -9263,7 +10639,7 @@ index 0e514be..2df0962 100644
    useEffect(() => {
      const handleSponsorRoutesUpdated = () => {
        void useCodexAccountStore.getState().fetchAccounts();
-@@ -1313,12 +1234,6 @@ function MainApp() {
+@@ -1313,12 +1236,6 @@ function MainApp() {
      };
    }, []);
  
@@ -9276,7 +10652,7 @@ index 0e514be..2df0962 100644
    useEffect(() => {
      if (sideNavLayoutMode !== 'classic' || sideNavClassicFirstSyncDone) {
        return;
-@@ -3772,11 +3687,10 @@ function MainApp() {
+@@ -3772,11 +3689,10 @@ function MainApp() {
          updateProgress={updateAction.progress}
          onUpdateActionClick={handleQuickUpdateActionClick}
          updateRemindersEnabled={updateRemindersEnabled}
@@ -9289,7 +10665,7 @@ index 0e514be..2df0962 100644
  
        {sideNavLayoutMode !== 'classic' && logViewerMode !== 'minimized' && (
          <button
-@@ -3813,15 +3727,11 @@ function MainApp() {
+@@ -3813,15 +3729,11 @@ function MainApp() {
            }
          }}
        >
@@ -9473,6 +10849,35 @@ index 82fbe30..792f450 100644
      } finally {
        setRefreshing(false);
      }
+diff --git a/src/components/codex/CodexQuotaRefreshBadge.tsx b/src/components/codex/CodexQuotaRefreshBadge.tsx
+new file mode 100644
+index 0000000..915c6f5
+--- /dev/null
++++ b/src/components/codex/CodexQuotaRefreshBadge.tsx
+@@ -0,0 +1,23 @@
++import { Check, CircleAlert, Clock, RefreshCw } from 'lucide-react';
++import { useTranslation } from 'react-i18next';
++import type { QuotaRefreshState } from '../../utils/codexQuotaRefreshProgress';
++
++/** 每种状态的图标。只有正在刷新的才转圈，排队的用时钟，一眼能分清。 */
++const ICONS = { queued: Clock, running: RefreshCw, done: Check, failed: CircleAlert };
++/** 写成完整的 key，语言包检查脚本才能发现缺失的翻译。 */
++const LABELS: Record<QuotaRefreshState, string> = {
++  queued: 'codex.refreshProgress.queued',
++  running: 'codex.refreshProgress.running',
++  done: 'codex.refreshProgress.done',
++  failed: 'codex.refreshProgress.failed',
++};
++
++/** 批量刷新时，卡片上显示这个账号刷新到哪一步。 */
++export function CodexQuotaRefreshBadge({ state }: { state: QuotaRefreshState }) {
++  const { t } = useTranslation();
++  const Icon = ICONS[state];
++  return <span className={`codex-quota-refresh-badge ${state}`}>
++    <Icon size={12} aria-hidden className={state === 'running' ? 'loading-spinner' : undefined} />
++    {t(LABELS[state])}
++  </span>;
++}
 diff --git a/src/components/codex/CodexRemotePoolQuotas.test.ts b/src/components/codex/CodexRemotePoolQuotas.test.ts
 new file mode 100644
 index 0000000..b30749d
@@ -9698,6 +11103,24 @@ index faa4fe6..d526f79 100644
 +    {quotas && <CodexRemotePoolQuotas quotas={quotas} t={t} />}
    </div>;
  }
+diff --git a/src/components/codex/pelican/pelicanUtils.ts b/src/components/codex/pelican/pelicanUtils.ts
+index 80630a5..b595858 100644
+--- a/src/components/codex/pelican/pelicanUtils.ts
++++ b/src/components/codex/pelican/pelicanUtils.ts
+@@ -1,9 +1,13 @@
+ import type { TFunction } from 'i18next';
+ import { codexBackgroundError } from '../../../utils/codexBackgroundError';
++import { codexNetworkErrorText } from '../../../utils/codexNetworkError';
+ 
+ export function pelicanError(cause: unknown, t: TFunction): string {
+   const message = cause instanceof Error ? cause.message : String(cause);
+   if (/^CHATGPT_PLAN_[A-Z_]+$/.test(message)) return codexBackgroundError(message, t);
++  // 连不上代理或服务器时，直接说明是哪种情况，不显示请求库的英文原文
++  const network = codexNetworkErrorText(message, t);
++  if (network) return network;
+   const known: Record<string, string> = {
+     PELICAN_TIMEOUT: 'pelican.errorTimeout',
+     PELICAN_STREAM_INCOMPLETE: 'pelican.errorStream',
 diff --git a/src/components/codex/sharedPool/CodexSharedPool.css b/src/components/codex/sharedPool/CodexSharedPool.css
 new file mode 100644
 index 0000000..fc79515
@@ -10704,6 +12127,65 @@ index c715f03..b85e18c 100644
  
    const sidebarMenuEntryIdSet = useMemo(
      () => new Set(sidebarMenuEntries.map((entry) => entry.id)),
+diff --git a/src/hooks/useCodexQuotaRefreshProgress.ts b/src/hooks/useCodexQuotaRefreshProgress.ts
+new file mode 100644
+index 0000000..da1b3a6
+--- /dev/null
++++ b/src/hooks/useCodexQuotaRefreshProgress.ts
+@@ -0,0 +1,53 @@
++import { useEffect } from 'react';
++import { create } from 'zustand';
++import { listen } from '@tauri-apps/api/event';
++import { useCodexAccountStore } from '../stores/useCodexAccountStore';
++import {
++  applyQuotaRefreshProgress, clearSettledQuotaRefresh, QUOTA_REFRESH_PROGRESS_EVENT,
++  type QuotaRefreshProgressPayload, type QuotaRefreshStates,
++} from '../utils/codexQuotaRefreshProgress';
++
++/** 整批结束后，“已刷新 / 刷新失败”再显示多久。 */
++const SETTLED_VISIBLE_MS = 6000;
++/** 刷完一个就更新卡片上的额度，但最多每隔这么久读一次账号列表。 */
++const RELOAD_INTERVAL_MS = 1500;
++
++/** 各账号的刷新进度；放在全局，切换页面再回来仍能看到。 */
++export const useCodexQuotaRefreshProgress = create<{ states: QuotaRefreshStates }>(() => ({ states: new Map() }));
++
++/** 接收后端的刷新进度。放在应用最外层，只需要挂载一次。 */
++export function useCodexQuotaRefreshProgressSync() {
++  useEffect(() => {
++    let reloadTimer: number | undefined;
++    const clearTimers = new Set<number>();
++    /** 合并短时间内的多次完成，稍后统一读一次账号列表。 */
++    const scheduleReload = () => {
++      if (reloadTimer !== undefined) return;
++      reloadTimer = window.setTimeout(() => {
++        reloadTimer = undefined;
++        void useCodexAccountStore.getState().fetchAccounts();
++      }, RELOAD_INTERVAL_MS);
++    };
++    const pending = listen<QuotaRefreshProgressPayload>(QUOTA_REFRESH_PROGRESS_EVENT, ({ payload }) => {
++      const { states } = useCodexQuotaRefreshProgress.getState();
++      const next = applyQuotaRefreshProgress(states, payload);
++      if (next !== states) useCodexQuotaRefreshProgress.setState({ states: next });
++      // 只在用户发起的批次里更新；其他刷新各有自己的更新时机
++      if (payload.state === 'done' && next !== states) scheduleReload();
++      if (payload.state === 'finished') {
++        const timer = window.setTimeout(() => {
++          clearTimers.delete(timer);
++          const current = useCodexQuotaRefreshProgress.getState().states;
++          const cleared = clearSettledQuotaRefresh(current, payload.accountIds);
++          if (cleared !== current) useCodexQuotaRefreshProgress.setState({ states: cleared });
++        }, SETTLED_VISIBLE_MS);
++        clearTimers.add(timer);
++      }
++    });
++    return () => {
++      void pending.then((stop) => stop());
++      window.clearTimeout(reloadTimer);
++      clearTimers.forEach((timer) => window.clearTimeout(timer));
++    };
++  }, []);
++}
 diff --git a/src/hooks/useSharedPoolAccountSync.ts b/src/hooks/useSharedPoolAccountSync.ts
 new file mode 100644
 index 0000000..918cc7f
@@ -10730,7 +12212,7 @@ index 0000000..918cc7f
 +  }, []);
 +}
 diff --git a/src/locales/ar.json b/src/locales/ar.json
-index ab43aa1..321f27c 100644
+index ab43aa1..4f4b7b5 100644
 --- a/src/locales/ar.json
 +++ b/src/locales/ar.json
 @@ -3477,20 +3477,31 @@
@@ -10770,7 +12252,7 @@ index ab43aa1..321f27c 100644
      },
      "teamHistory": {
        "title": "حصة Team السابقة (لقطة محلية)",
-@@ -7481,6 +7492,110 @@
+@@ -7481,6 +7492,121 @@
        "legacyReasonQuota": "انخفاض الحصة",
        "legacyReasonManual": "إعادة يدوية",
        "legacyReasonCheck": "فحص في الخلفية"
@@ -10778,7 +12260,11 @@ index ab43aa1..321f27c 100644
 +    "networkError": {
 +      "connect": "تعذر الاتصال عبر الوكيل أو الشبكة رغم إعادة المحاولة. تحقق من عمل الوكيل.",
 +      "timeout": "استغرق الوكيل أو الخادم وقتًا طويلًا للرد. حاول لاحقًا أو استخدم وكيلًا آخر.",
-+      "interrupted": "انقطع الاتصال. أعد المحاولة، أو استخدم وكيلًا آخر إذا تكرر ذلك."
++      "interrupted": "انقطع الاتصال. أعد المحاولة، أو استخدم وكيلًا آخر إذا تكرر ذلك.",
++      "proxyAuth": "رفض الوكيل اسم المستخدم أو كلمة المرور. تحقق منهما.",
++      "proxyUnreachable": "تعذر الاتصال بالوكيل رغم عدة محاولات. قد يكون متوقفًا أو غير مستقر.",
++      "proxyTarget": "الوكيل يعمل لكنه لا يستطيع الوصول إلى OpenAI. جرّب وكيلًا آخر.",
++      "proxyTimeout": "الوكيل بطيء جدًا وانتهت المهلة. أعد المحاولة أو استخدم وكيلًا آخر."
 +    },
 +    "remotePool": {
 +      "title": "حصة مجموعة الحسابات",
@@ -10878,11 +12364,18 @@ index ab43aa1..321f27c 100644
 +        "generic": "فشلت العملية ({{code}})"
 +      },
 +      "proxyHint": "الحسابات التي ليس لها وكيل خاص تتصل عبر شبكة الطرف الآخر."
++    },
++    "refreshProgress": {
++      "queued": "في الانتظار",
++      "running": "جارٍ التحديث",
++      "done": "تم التحديث",
++      "failed": "فشل التحديث",
++      "summary": "تم تحديث {{done}} من {{total}}"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/cs.json b/src/locales/cs.json
-index 4313e62..cfefc0b 100644
+index 4313e62..30c72b2 100644
 --- a/src/locales/cs.json
 +++ b/src/locales/cs.json
 @@ -3430,20 +3430,31 @@
@@ -10922,7 +12415,7 @@ index 4313e62..cfefc0b 100644
      },
      "teamHistory": {
        "title": "Předchozí kvóta Team (místní snímek)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Nízká kvóta",
        "legacyReasonManual": "Ruční reset",
        "legacyReasonCheck": "Kontrola na pozadí"
@@ -10930,7 +12423,11 @@ index 4313e62..cfefc0b 100644
 +    "networkError": {
 +      "connect": "Ani po opakování se nepodařilo připojit přes proxy nebo síť. Ověřte, že proxy funguje.",
 +      "timeout": "Proxy nebo server neodpověděl včas. Zkuste to později nebo použijte jinou proxy.",
-+      "interrupted": "Spojení se přerušilo. Zkuste to znovu, a pokud se to opakuje, použijte jinou proxy."
++      "interrupted": "Spojení se přerušilo. Zkuste to znovu, a pokud se to opakuje, použijte jinou proxy.",
++      "proxyAuth": "Proxy odmítla uživatelské jméno nebo heslo. Zkontrolujte je.",
++      "proxyUnreachable": "K proxy se nepodařilo připojit ani po několika pokusech. Může být vypnutá nebo nestabilní.",
++      "proxyTarget": "Proxy funguje, ale nedostane se k OpenAI. Zkuste jinou proxy.",
++      "proxyTimeout": "Proxy je příliš pomalá a vypršel časový limit. Zkuste to znovu nebo použijte jinou."
 +    },
 +    "remotePool": {
 +      "title": "Kvóta fondu účtů",
@@ -11030,11 +12527,18 @@ index 4313e62..cfefc0b 100644
 +        "generic": "Operace se nezdařila ({{code}})"
 +      },
 +      "proxyHint": "Účty bez vlastní proxy se připojují přes síť druhé osoby."
++    },
++    "refreshProgress": {
++      "queued": "Čeká ve frontě",
++      "running": "Obnovuje se",
++      "done": "Obnoveno",
++      "failed": "Obnovení selhalo",
++      "summary": "Obnoveno {{done}} z {{total}}"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/de.json b/src/locales/de.json
-index 4747eb7..0649270 100644
+index 4747eb7..3023d8c 100644
 --- a/src/locales/de.json
 +++ b/src/locales/de.json
 @@ -3430,20 +3430,31 @@
@@ -11074,7 +12578,7 @@ index 4747eb7..0649270 100644
      },
      "teamHistory": {
        "title": "Früheres Team-Kontingent (lokaler Stand)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Wenig Kontingent",
        "legacyReasonManual": "Manueller Reset",
        "legacyReasonCheck": "Hintergrundprüfung"
@@ -11082,7 +12586,11 @@ index 4747eb7..0649270 100644
 +    "networkError": {
 +      "connect": "Auch nach erneuten Versuchen keine Verbindung über Proxy oder Netzwerk. Bitte prüfen, ob der Proxy funktioniert.",
 +      "timeout": "Proxy oder Server hat nicht rechtzeitig geantwortet. Später erneut versuchen oder anderen Proxy nutzen.",
-+      "interrupted": "Die Verbindung wurde unterbrochen. Erneut versuchen oder bei häufigem Auftreten einen anderen Proxy nutzen."
++      "interrupted": "Die Verbindung wurde unterbrochen. Erneut versuchen oder bei häufigem Auftreten einen anderen Proxy nutzen.",
++      "proxyAuth": "Der Proxy hat Benutzername oder Passwort abgelehnt. Bitte prüfen.",
++      "proxyUnreachable": "Auch nach mehreren Versuchen keine Verbindung zum Proxy. Er ist möglicherweise offline oder instabil.",
++      "proxyTarget": "Der Proxy funktioniert, erreicht aber OpenAI nicht. Bitte einen anderen Proxy verwenden.",
++      "proxyTimeout": "Der Proxy ist zu langsam, Zeitüberschreitung. Erneut versuchen oder einen anderen Proxy verwenden."
 +    },
 +    "remotePool": {
 +      "title": "Kontingent des Kontopools",
@@ -11182,11 +12690,18 @@ index 4747eb7..0649270 100644
 +        "generic": "Fehlgeschlagen ({{code}})"
 +      },
 +      "proxyHint": "Konten ohne eigenen Proxy verbinden sich über das Netzwerk der anderen Person."
++    },
++    "refreshProgress": {
++      "queued": "Wartet",
++      "running": "Wird aktualisiert",
++      "done": "Aktualisiert",
++      "failed": "Aktualisierung fehlgeschlagen",
++      "summary": "{{done}} von {{total}} aktualisiert"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/en-US.json b/src/locales/en-US.json
-index 78ca8c8..d737c09 100644
+index 78ca8c8..9db0a17 100644
 --- a/src/locales/en-US.json
 +++ b/src/locales/en-US.json
 @@ -3682,20 +3682,31 @@
@@ -11226,7 +12741,7 @@ index 78ca8c8..d737c09 100644
      },
      "teamHistory": {
        "title": "Previous Team quota (local snapshot)",
-@@ -7686,6 +7697,110 @@
+@@ -7686,6 +7697,121 @@
        "legacyReasonQuota": "Low quota",
        "legacyReasonManual": "Manual reset",
        "legacyReasonCheck": "Background check"
@@ -11234,7 +12749,11 @@ index 78ca8c8..d737c09 100644
 +    "networkError": {
 +      "connect": "Could not connect through the proxy or network, even after retrying. Check that the proxy works.",
 +      "timeout": "The proxy or server took too long to respond. Try again later or use another proxy.",
-+      "interrupted": "The connection was cut off. Try again, or use another proxy if this keeps happening."
++      "interrupted": "The connection was cut off. Try again, or use another proxy if this keeps happening.",
++      "proxyAuth": "The proxy rejected the username or password. Check both.",
++      "proxyUnreachable": "Could not reach the proxy after several tries. It may be down or unstable.",
++      "proxyTarget": "The proxy works but cannot reach OpenAI. Try another proxy.",
++      "proxyTimeout": "The proxy is too slow and timed out. Try again or use another proxy."
 +    },
 +    "remotePool": {
 +      "title": "Account pool quota",
@@ -11334,11 +12853,18 @@ index 78ca8c8..d737c09 100644
 +        "generic": "Something went wrong ({{code}})"
 +      },
 +      "proxyHint": "Accounts without their own proxy connect through the other person's network."
++    },
++    "refreshProgress": {
++      "queued": "Waiting",
++      "running": "Refreshing",
++      "done": "Refreshed",
++      "failed": "Refresh failed",
++      "summary": "{{done}} of {{total}} refreshed"
      }
    },
    "codebuddy": {
 diff --git a/src/locales/en.json b/src/locales/en.json
-index 3bee3d3..5868b56 100644
+index 3bee3d3..94f8f9f 100644
 --- a/src/locales/en.json
 +++ b/src/locales/en.json
 @@ -3682,20 +3682,31 @@
@@ -11378,7 +12904,7 @@ index 3bee3d3..5868b56 100644
      },
      "teamHistory": {
        "title": "Previous Team quota (local snapshot)",
-@@ -7686,6 +7697,110 @@
+@@ -7686,6 +7697,121 @@
        "legacyReasonQuota": "Low quota",
        "legacyReasonManual": "Manual reset",
        "legacyReasonCheck": "Background check"
@@ -11386,7 +12912,11 @@ index 3bee3d3..5868b56 100644
 +    "networkError": {
 +      "connect": "Could not connect through the proxy or network, even after retrying. Check that the proxy works.",
 +      "timeout": "The proxy or server took too long to respond. Try again later or use another proxy.",
-+      "interrupted": "The connection was cut off. Try again, or use another proxy if this keeps happening."
++      "interrupted": "The connection was cut off. Try again, or use another proxy if this keeps happening.",
++      "proxyAuth": "The proxy rejected the username or password. Check both.",
++      "proxyUnreachable": "Could not reach the proxy after several tries. It may be down or unstable.",
++      "proxyTarget": "The proxy works but cannot reach OpenAI. Try another proxy.",
++      "proxyTimeout": "The proxy is too slow and timed out. Try again or use another proxy."
 +    },
 +    "remotePool": {
 +      "title": "Account pool quota",
@@ -11486,11 +13016,18 @@ index 3bee3d3..5868b56 100644
 +        "generic": "Something went wrong ({{code}})"
 +      },
 +      "proxyHint": "Accounts without their own proxy connect through the other person's network."
++    },
++    "refreshProgress": {
++      "queued": "Waiting",
++      "running": "Refreshing",
++      "done": "Refreshed",
++      "failed": "Refresh failed",
++      "summary": "{{done}} of {{total}} refreshed"
      }
    },
    "codebuddy": {
 diff --git a/src/locales/es.json b/src/locales/es.json
-index 87b6ce3..47845ea 100644
+index 87b6ce3..6a5d950 100644
 --- a/src/locales/es.json
 +++ b/src/locales/es.json
 @@ -3430,20 +3430,31 @@
@@ -11530,7 +13067,7 @@ index 87b6ce3..47845ea 100644
      },
      "teamHistory": {
        "title": "Cuota Team anterior (instantánea local)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Cuota baja",
        "legacyReasonManual": "Restablecimiento manual",
        "legacyReasonCheck": "Comprobación en segundo plano"
@@ -11538,7 +13075,11 @@ index 87b6ce3..47845ea 100644
 +    "networkError": {
 +      "connect": "No se pudo conectar por el proxy o la red, ni siquiera tras reintentar. Compruebe que el proxy funciona.",
 +      "timeout": "El proxy o el servidor tardó demasiado en responder. Reintente más tarde o use otro proxy.",
-+      "interrupted": "La conexión se cortó. Reintente o use otro proxy si ocurre a menudo."
++      "interrupted": "La conexión se cortó. Reintente o use otro proxy si ocurre a menudo.",
++      "proxyAuth": "El proxy rechazó el usuario o la contraseña. Compruébelos.",
++      "proxyUnreachable": "No se pudo conectar con el proxy tras varios intentos. Puede estar caído o ser inestable.",
++      "proxyTarget": "El proxy funciona, pero no llega a OpenAI. Pruebe con otro proxy.",
++      "proxyTimeout": "El proxy es demasiado lento y se agotó el tiempo. Reinténtelo o use otro proxy."
 +    },
 +    "remotePool": {
 +      "title": "Cuota del grupo de cuentas",
@@ -11638,11 +13179,18 @@ index 87b6ce3..47845ea 100644
 +        "generic": "No se pudo completar ({{code}})"
 +      },
 +      "proxyHint": "Las cuentas sin proxy propio se conectan por la red de la otra persona."
++    },
++    "refreshProgress": {
++      "queued": "En espera",
++      "running": "Actualizando",
++      "done": "Actualizado",
++      "failed": "Error al actualizar",
++      "summary": "{{done}} de {{total}} actualizadas"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/fr.json b/src/locales/fr.json
-index c4e2e26..b957f28 100644
+index c4e2e26..123b9e5 100644
 --- a/src/locales/fr.json
 +++ b/src/locales/fr.json
 @@ -3430,20 +3430,31 @@
@@ -11682,7 +13230,7 @@ index c4e2e26..b957f28 100644
      },
      "teamHistory": {
        "title": "Quota Team précédent (instantané local)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Quota faible",
        "legacyReasonManual": "Réinitialisation manuelle",
        "legacyReasonCheck": "Vérification en arrière-plan"
@@ -11690,7 +13238,11 @@ index c4e2e26..b957f28 100644
 +    "networkError": {
 +      "connect": "Connexion impossible via le proxy ou le réseau, même après plusieurs essais. Vérifiez que le proxy fonctionne.",
 +      "timeout": "Le proxy ou le serveur a mis trop de temps à répondre. Réessayez plus tard ou changez de proxy.",
-+      "interrupted": "La connexion a été interrompue. Réessayez, ou changez de proxy si cela se répète."
++      "interrupted": "La connexion a été interrompue. Réessayez, ou changez de proxy si cela se répète.",
++      "proxyAuth": "Le proxy a refusé le nom d’utilisateur ou le mot de passe. Vérifiez-les.",
++      "proxyUnreachable": "Proxy injoignable après plusieurs essais. Il est peut-être arrêté ou instable.",
++      "proxyTarget": "Le proxy fonctionne mais n’atteint pas OpenAI. Essayez un autre proxy.",
++      "proxyTimeout": "Le proxy est trop lent et le délai est dépassé. Réessayez ou changez de proxy."
 +    },
 +    "remotePool": {
 +      "title": "Quota du pool de comptes",
@@ -11790,11 +13342,18 @@ index c4e2e26..b957f28 100644
 +        "generic": "Échec de l’opération ({{code}})"
 +      },
 +      "proxyHint": "Les comptes sans proxy dédié se connectent via le réseau de l’autre personne."
++    },
++    "refreshProgress": {
++      "queued": "En attente",
++      "running": "Actualisation en cours",
++      "done": "Actualisé",
++      "failed": "Échec de l’actualisation",
++      "summary": "{{done}} sur {{total}} actualisés"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/id.json b/src/locales/id.json
-index 9b5e229..c53cc13 100644
+index 9b5e229..0d9636b 100644
 --- a/src/locales/id.json
 +++ b/src/locales/id.json
 @@ -3477,20 +3477,31 @@
@@ -11834,7 +13393,7 @@ index 9b5e229..c53cc13 100644
      },
      "teamHistory": {
        "title": "Kuota Team sebelumnya (snapshot lokal)",
-@@ -7481,6 +7492,110 @@
+@@ -7481,6 +7492,121 @@
        "legacyReasonQuota": "Kuota rendah",
        "legacyReasonManual": "Reset manual",
        "legacyReasonCheck": "Pemeriksaan latar"
@@ -11842,7 +13401,11 @@ index 9b5e229..c53cc13 100644
 +    "networkError": {
 +      "connect": "Tidak dapat terhubung lewat proksi atau jaringan meski sudah dicoba ulang. Periksa apakah proksi berfungsi.",
 +      "timeout": "Proksi atau server terlalu lama merespons. Coba lagi nanti atau pakai proksi lain.",
-+      "interrupted": "Koneksi terputus di tengah jalan. Coba lagi, atau pakai proksi lain jika sering terjadi."
++      "interrupted": "Koneksi terputus di tengah jalan. Coba lagi, atau pakai proksi lain jika sering terjadi.",
++      "proxyAuth": "Proksi menolak nama pengguna atau kata sandi. Periksa keduanya.",
++      "proxyUnreachable": "Proksi tidak dapat dihubungi setelah beberapa kali dicoba. Mungkin mati atau tidak stabil.",
++      "proxyTarget": "Proksi berfungsi, tetapi tidak dapat menjangkau OpenAI. Coba proksi lain.",
++      "proxyTimeout": "Proksi terlalu lambat dan waktunya habis. Coba lagi atau gunakan proksi lain."
 +    },
 +    "remotePool": {
 +      "title": "Kuota kumpulan akun",
@@ -11942,11 +13505,18 @@ index 9b5e229..c53cc13 100644
 +        "generic": "Operasi gagal ({{code}})"
 +      },
 +      "proxyHint": "Akun tanpa proxy sendiri terhubung lewat jaringan orang lain itu."
++    },
++    "refreshProgress": {
++      "queued": "Menunggu",
++      "running": "Sedang menyegarkan",
++      "done": "Sudah disegarkan",
++      "failed": "Gagal menyegarkan",
++      "summary": "{{done}} dari {{total}} sudah disegarkan"
      }
    },
    "codebuddy": {
 diff --git a/src/locales/it.json b/src/locales/it.json
-index bd75135..4d9b43c 100644
+index bd75135..8ecab50 100644
 --- a/src/locales/it.json
 +++ b/src/locales/it.json
 @@ -3430,20 +3430,31 @@
@@ -11986,7 +13556,7 @@ index bd75135..4d9b43c 100644
      },
      "teamHistory": {
        "title": "Quota Team precedente (istantanea locale)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Quota bassa",
        "legacyReasonManual": "Ripristino manuale",
        "legacyReasonCheck": "Controllo in background"
@@ -11994,7 +13564,11 @@ index bd75135..4d9b43c 100644
 +    "networkError": {
 +      "connect": "Connessione tramite proxy o rete non riuscita, anche dopo vari tentativi. Verifica che il proxy funzioni.",
 +      "timeout": "Il proxy o il server ha impiegato troppo tempo a rispondere. Riprova più tardi o usa un altro proxy.",
-+      "interrupted": "La connessione si è interrotta. Riprova o usa un altro proxy se succede spesso."
++      "interrupted": "La connessione si è interrotta. Riprova o usa un altro proxy se succede spesso.",
++      "proxyAuth": "Il proxy ha rifiutato nome utente o password. Verificali.",
++      "proxyUnreachable": "Impossibile raggiungere il proxy dopo vari tentativi. Potrebbe essere spento o instabile.",
++      "proxyTarget": "Il proxy funziona ma non raggiunge OpenAI. Prova un altro proxy.",
++      "proxyTimeout": "Il proxy è troppo lento e il tempo è scaduto. Riprova o usa un altro proxy."
 +    },
 +    "remotePool": {
 +      "title": "Quota del pool di account",
@@ -12094,11 +13668,18 @@ index bd75135..4d9b43c 100644
 +        "generic": "Operazione non riuscita ({{code}})"
 +      },
 +      "proxyHint": "Gli account senza proxy dedicato si collegano dalla rete dell’altra persona."
++    },
++    "refreshProgress": {
++      "queued": "In attesa",
++      "running": "Aggiornamento in corso",
++      "done": "Aggiornato",
++      "failed": "Aggiornamento non riuscito",
++      "summary": "{{done}} di {{total}} aggiornati"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/ja.json b/src/locales/ja.json
-index c887f48..2707fa8 100644
+index c887f48..c73db40 100644
 --- a/src/locales/ja.json
 +++ b/src/locales/ja.json
 @@ -3430,20 +3430,31 @@
@@ -12138,7 +13719,7 @@ index c887f48..2707fa8 100644
      },
      "teamHistory": {
        "title": "以前の Team クォータ（ローカルスナップショット）",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "残量低下",
        "legacyReasonManual": "手動リセット",
        "legacyReasonCheck": "バックグラウンド確認"
@@ -12146,7 +13727,11 @@ index c887f48..2707fa8 100644
 +    "networkError": {
 +      "connect": "再試行してもプロキシまたはネットワークに接続できませんでした。プロキシが使えるか確認してください。",
 +      "timeout": "プロキシまたはサーバーの応答がタイムアウトしました。後で再試行するか、別のプロキシを使用してください。",
-+      "interrupted": "接続が途中で切れました。再試行し、頻発する場合は別のプロキシを使用してください。"
++      "interrupted": "接続が途中で切れました。再試行し、頻発する場合は別のプロキシを使用してください。",
++      "proxyAuth": "プロキシのユーザー名またはパスワードが拒否されました。確認してください。",
++      "proxyUnreachable": "何度か試しましたがプロキシに接続できません。停止中か不安定な可能性があります。",
++      "proxyTarget": "プロキシは動作していますが、OpenAI に接続できません。別のプロキシをお試しください。",
++      "proxyTimeout": "プロキシの応答が遅くタイムアウトしました。再試行するか別のプロキシを使ってください。"
 +    },
 +    "remotePool": {
 +      "title": "アカウントプールの利用枠",
@@ -12246,11 +13831,18 @@ index c887f48..2707fa8 100644
 +        "generic": "操作に失敗しました（{{code}}）"
 +      },
 +      "proxyHint": "専用プロキシのないアカウントは、相手のネットワークで接続されます。"
++    },
++    "refreshProgress": {
++      "queued": "待機中",
++      "running": "更新中",
++      "done": "更新済み",
++      "failed": "更新に失敗",
++      "summary": "{{total}} 件中 {{done}} 件を更新しました"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/ko.json b/src/locales/ko.json
-index 6ed53de..e36d301 100644
+index 6ed53de..6d6e296 100644
 --- a/src/locales/ko.json
 +++ b/src/locales/ko.json
 @@ -3430,20 +3430,31 @@
@@ -12290,7 +13882,7 @@ index 6ed53de..e36d301 100644
      },
      "teamHistory": {
        "title": "이전 Team 할당량(로컬 스냅샷)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "잔여량 부족",
        "legacyReasonManual": "수동 초기화",
        "legacyReasonCheck": "백그라운드 확인"
@@ -12298,7 +13890,11 @@ index 6ed53de..e36d301 100644
 +    "networkError": {
 +      "connect": "재시도했지만 프록시나 네트워크에 연결할 수 없습니다. 프록시가 작동하는지 확인하세요.",
 +      "timeout": "프록시나 서버 응답 시간이 초과되었습니다. 나중에 다시 시도하거나 다른 프록시를 사용하세요.",
-+      "interrupted": "연결이 중간에 끊겼습니다. 다시 시도하고, 자주 발생하면 다른 프록시를 사용하세요."
++      "interrupted": "연결이 중간에 끊겼습니다. 다시 시도하고, 자주 발생하면 다른 프록시를 사용하세요.",
++      "proxyAuth": "프록시가 사용자 이름 또는 비밀번호를 거부했습니다. 확인하세요.",
++      "proxyUnreachable": "여러 번 시도했지만 프록시에 연결할 수 없습니다. 중지되었거나 불안정할 수 있습니다.",
++      "proxyTarget": "프록시는 작동하지만 OpenAI에 연결할 수 없습니다. 다른 프록시를 사용해 보세요.",
++      "proxyTimeout": "프록시가 너무 느려 시간이 초과되었습니다. 다시 시도하거나 다른 프록시를 사용하세요."
 +    },
 +    "remotePool": {
 +      "title": "계정 풀 할당량",
@@ -12398,11 +13994,18 @@ index 6ed53de..e36d301 100644
 +        "generic": "작업에 실패했습니다({{code}})"
 +      },
 +      "proxyHint": "전용 프록시가 없는 계정은 상대방의 네트워크로 연결됩니다."
++    },
++    "refreshProgress": {
++      "queued": "대기 중",
++      "running": "새로고침 중",
++      "done": "새로고침 완료",
++      "failed": "새로고침 실패",
++      "summary": "{{total}}개 중 {{done}}개 완료"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/pl.json b/src/locales/pl.json
-index b06d4e3..8b06a43 100644
+index b06d4e3..9fef226 100644
 --- a/src/locales/pl.json
 +++ b/src/locales/pl.json
 @@ -3430,20 +3430,31 @@
@@ -12442,7 +14045,7 @@ index b06d4e3..8b06a43 100644
      },
      "teamHistory": {
        "title": "Poprzedni limit Team (lokalna migawka)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Niski limit",
        "legacyReasonManual": "Reset ręczny",
        "legacyReasonCheck": "Sprawdzenie w tle"
@@ -12450,7 +14053,11 @@ index b06d4e3..8b06a43 100644
 +    "networkError": {
 +      "connect": "Nie udało się połączyć przez proxy lub sieć mimo ponawiania. Sprawdź, czy proxy działa.",
 +      "timeout": "Proxy lub serwer zbyt długo nie odpowiada. Spróbuj później lub użyj innego proxy.",
-+      "interrupted": "Połączenie zostało przerwane. Spróbuj ponownie, a jeśli to się powtarza, użyj innego proxy."
++      "interrupted": "Połączenie zostało przerwane. Spróbuj ponownie, a jeśli to się powtarza, użyj innego proxy.",
++      "proxyAuth": "Proxy odrzuciło nazwę użytkownika lub hasło. Sprawdź je.",
++      "proxyUnreachable": "Nie udało się połączyć z proxy mimo kilku prób. Może być wyłączone lub niestabilne.",
++      "proxyTarget": "Proxy działa, ale nie łączy się z OpenAI. Spróbuj innego proxy.",
++      "proxyTimeout": "Proxy jest zbyt wolne i upłynął limit czasu. Spróbuj ponownie lub użyj innego."
 +    },
 +    "remotePool": {
 +      "title": "Limit puli kont",
@@ -12550,11 +14157,18 @@ index b06d4e3..8b06a43 100644
 +        "generic": "Operacja nie powiodła się ({{code}})"
 +      },
 +      "proxyHint": "Konta bez własnego proxy łączą się przez sieć drugiej osoby."
++    },
++    "refreshProgress": {
++      "queued": "Oczekuje",
++      "running": "Odświeżanie",
++      "done": "Odświeżono",
++      "failed": "Odświeżanie nie powiodło się",
++      "summary": "Odświeżono {{done}} z {{total}}"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/pt-br.json b/src/locales/pt-br.json
-index 9dbfbb6..dd4ab6e 100644
+index 9dbfbb6..dff8599 100644
 --- a/src/locales/pt-br.json
 +++ b/src/locales/pt-br.json
 @@ -3430,20 +3430,31 @@
@@ -12594,7 +14208,7 @@ index 9dbfbb6..dd4ab6e 100644
      },
      "teamHistory": {
        "title": "Cota Team anterior (captura local)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Cota baixa",
        "legacyReasonManual": "Redefinição manual",
        "legacyReasonCheck": "Verificação em segundo plano"
@@ -12602,7 +14216,11 @@ index 9dbfbb6..dd4ab6e 100644
 +    "networkError": {
 +      "connect": "Não foi possível conectar pelo proxy ou pela rede, mesmo após novas tentativas. Verifique se o proxy funciona.",
 +      "timeout": "O proxy ou o servidor demorou demais para responder. Tente mais tarde ou use outro proxy.",
-+      "interrupted": "A conexão foi interrompida. Tente de novo ou use outro proxy se isso se repetir."
++      "interrupted": "A conexão foi interrompida. Tente de novo ou use outro proxy se isso se repetir.",
++      "proxyAuth": "O proxy recusou o usuário ou a senha. Verifique os dois.",
++      "proxyUnreachable": "Não foi possível conectar ao proxy após várias tentativas. Ele pode estar fora do ar ou instável.",
++      "proxyTarget": "O proxy funciona, mas não alcança a OpenAI. Tente outro proxy.",
++      "proxyTimeout": "O proxy está lento demais e o tempo esgotou. Tente de novo ou use outro proxy."
 +    },
 +    "remotePool": {
 +      "title": "Cota do grupo de contas",
@@ -12702,11 +14320,18 @@ index 9dbfbb6..dd4ab6e 100644
 +        "generic": "Falha na operação ({{code}})"
 +      },
 +      "proxyHint": "Contas sem proxy próprio se conectam pela rede da outra pessoa."
++    },
++    "refreshProgress": {
++      "queued": "Aguardando",
++      "running": "Atualizando",
++      "done": "Atualizado",
++      "failed": "Falha ao atualizar",
++      "summary": "{{done}} de {{total}} atualizadas"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/ru.json b/src/locales/ru.json
-index 9f123b3..7f51852 100644
+index 9f123b3..1e38e02 100644
 --- a/src/locales/ru.json
 +++ b/src/locales/ru.json
 @@ -3430,20 +3430,31 @@
@@ -12746,7 +14371,7 @@ index 9f123b3..7f51852 100644
      },
      "teamHistory": {
        "title": "Предыдущая квота Team (локальный снимок)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Низкая квота",
        "legacyReasonManual": "Ручной сброс",
        "legacyReasonCheck": "Фоновая проверка"
@@ -12754,7 +14379,11 @@ index 9f123b3..7f51852 100644
 +    "networkError": {
 +      "connect": "Не удалось подключиться через прокси или сеть даже после повторов. Проверьте, работает ли прокси.",
 +      "timeout": "Прокси или сервер слишком долго не отвечает. Повторите позже или смените прокси.",
-+      "interrupted": "Соединение прервалось. Повторите попытку, а если это происходит часто, смените прокси."
++      "interrupted": "Соединение прервалось. Повторите попытку, а если это происходит часто, смените прокси.",
++      "proxyAuth": "Прокси отклонил имя пользователя или пароль. Проверьте их.",
++      "proxyUnreachable": "Не удалось подключиться к прокси после нескольких попыток. Он может быть отключён или нестабилен.",
++      "proxyTarget": "Прокси работает, но не может связаться с OpenAI. Попробуйте другой прокси.",
++      "proxyTimeout": "Прокси слишком медленный, время ожидания истекло. Повторите или смените прокси."
 +    },
 +    "remotePool": {
 +      "title": "Квота пула аккаунтов",
@@ -12854,11 +14483,18 @@ index 9f123b3..7f51852 100644
 +        "generic": "Не удалось выполнить ({{code}})"
 +      },
 +      "proxyHint": "Аккаунты без собственного прокси подключаются через сеть другого человека."
++    },
++    "refreshProgress": {
++      "queued": "В очереди",
++      "running": "Обновляется",
++      "done": "Обновлено",
++      "failed": "Не удалось обновить",
++      "summary": "Обновлено {{done}} из {{total}}"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/tr.json b/src/locales/tr.json
-index 9545fc5..cf8a7a3 100644
+index 9545fc5..8a9f553 100644
 --- a/src/locales/tr.json
 +++ b/src/locales/tr.json
 @@ -3430,20 +3430,31 @@
@@ -12898,7 +14534,7 @@ index 9545fc5..cf8a7a3 100644
      },
      "teamHistory": {
        "title": "Önceki Team kotası (yerel anlık görüntü)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Düşük kota",
        "legacyReasonManual": "Elle sıfırlama",
        "legacyReasonCheck": "Arka plan kontrolü"
@@ -12906,7 +14542,11 @@ index 9545fc5..cf8a7a3 100644
 +    "networkError": {
 +      "connect": "Yeniden denemelere rağmen proxy veya ağ üzerinden bağlanılamadı. Proxy’nin çalıştığını kontrol edin.",
 +      "timeout": "Proxy veya sunucu zamanında yanıt vermedi. Daha sonra deneyin ya da başka bir proxy kullanın.",
-+      "interrupted": "Bağlantı yarıda kesildi. Yeniden deneyin; sık oluyorsa başka bir proxy kullanın."
++      "interrupted": "Bağlantı yarıda kesildi. Yeniden deneyin; sık oluyorsa başka bir proxy kullanın.",
++      "proxyAuth": "Proxy kullanıcı adını veya parolayı reddetti. İkisini de denetleyin.",
++      "proxyUnreachable": "Birkaç denemeye rağmen proxy’ye ulaşılamadı. Kapalı veya kararsız olabilir.",
++      "proxyTarget": "Proxy çalışıyor ancak OpenAI’ye ulaşamıyor. Başka bir proxy deneyin.",
++      "proxyTimeout": "Proxy çok yavaş, süre doldu. Yeniden deneyin veya başka bir proxy kullanın."
 +    },
 +    "remotePool": {
 +      "title": "Hesap havuzu kotası",
@@ -13006,11 +14646,18 @@ index 9545fc5..cf8a7a3 100644
 +        "generic": "İşlem başarısız ({{code}})"
 +      },
 +      "proxyHint": "Kendi proxy’si olmayan hesaplar karşı tarafın ağı üzerinden bağlanır."
++    },
++    "refreshProgress": {
++      "queued": "Sırada",
++      "running": "Yenileniyor",
++      "done": "Yenilendi",
++      "failed": "Yenilenemedi",
++      "summary": "{{total}} hesaptan {{done}} tanesi yenilendi"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/vi.json b/src/locales/vi.json
-index 303fcf5..fcc9125 100644
+index 303fcf5..2447977 100644
 --- a/src/locales/vi.json
 +++ b/src/locales/vi.json
 @@ -3430,20 +3430,31 @@
@@ -13050,7 +14697,7 @@ index 303fcf5..fcc9125 100644
      },
      "teamHistory": {
        "title": "Hạn mức Team trước đây (ảnh chụp cục bộ)",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "Hạn mức thấp",
        "legacyReasonManual": "Đặt lại thủ công",
        "legacyReasonCheck": "Kiểm tra nền"
@@ -13058,7 +14705,11 @@ index 303fcf5..fcc9125 100644
 +    "networkError": {
 +      "connect": "Không kết nối được qua proxy hoặc mạng dù đã thử lại. Hãy kiểm tra proxy có hoạt động không.",
 +      "timeout": "Proxy hoặc máy chủ phản hồi quá lâu. Hãy thử lại sau hoặc dùng proxy khác.",
-+      "interrupted": "Kết nối bị ngắt giữa chừng. Hãy thử lại, nếu lặp lại nhiều thì dùng proxy khác."
++      "interrupted": "Kết nối bị ngắt giữa chừng. Hãy thử lại, nếu lặp lại nhiều thì dùng proxy khác.",
++      "proxyAuth": "Proxy từ chối tên người dùng hoặc mật khẩu. Hãy kiểm tra lại.",
++      "proxyUnreachable": "Đã thử nhiều lần nhưng không kết nối được proxy. Proxy có thể đang tắt hoặc không ổn định.",
++      "proxyTarget": "Proxy hoạt động nhưng không tới được OpenAI. Hãy thử proxy khác.",
++      "proxyTimeout": "Proxy quá chậm nên hết thời gian chờ. Hãy thử lại hoặc dùng proxy khác."
 +    },
 +    "remotePool": {
 +      "title": "Hạn mức nhóm tài khoản",
@@ -13158,11 +14809,18 @@ index 303fcf5..fcc9125 100644
 +        "generic": "Thao tác thất bại ({{code}})"
 +      },
 +      "proxyHint": "Tài khoản không có proxy riêng sẽ kết nối qua mạng của người kia."
++    },
++    "refreshProgress": {
++      "queued": "Đang chờ",
++      "running": "Đang làm mới",
++      "done": "Đã làm mới",
++      "failed": "Làm mới thất bại",
++      "summary": "Đã làm mới {{done}}/{{total}}"
      }
    },
    "githubCopilot": {
 diff --git a/src/locales/zh-CN.json b/src/locales/zh-CN.json
-index 741fc77..0f59efb 100644
+index 741fc77..55b4f95 100644
 --- a/src/locales/zh-CN.json
 +++ b/src/locales/zh-CN.json
 @@ -3682,20 +3682,31 @@
@@ -13202,7 +14860,7 @@ index 741fc77..0f59efb 100644
      },
      "teamHistory": {
        "title": "原 Team 席位额度（本地快照）",
-@@ -7686,6 +7697,110 @@
+@@ -7686,6 +7697,121 @@
        "legacyReasonQuota": "低额度使用",
        "legacyReasonManual": "手动重置",
        "legacyReasonCheck": "后台检查"
@@ -13210,7 +14868,11 @@ index 741fc77..0f59efb 100644
 +    "networkError": {
 +      "connect": "代理或网络没有连通，自动重试后仍失败，请检查代理是否可用。",
 +      "timeout": "连接代理或服务器超时，请稍后重试或换一个代理。",
-+      "interrupted": "连接中途断开，请重试；经常出现时建议换一个代理。"
++      "interrupted": "连接中途断开，请重试；经常出现时建议换一个代理。",
++      "proxyAuth": "代理的用户名或密码不对，请检查。",
++      "proxyUnreachable": "试了几次都连不上代理，代理可能已停用或不稳定。",
++      "proxyTarget": "代理能连上，但它连不到 OpenAI，请换一个代理。",
++      "proxyTimeout": "代理太慢，等待超时，请重试或换一个代理。"
 +    },
 +    "remotePool": {
 +      "title": "号池额度",
@@ -13310,11 +14972,18 @@ index 741fc77..0f59efb 100644
 +        "generic": "操作失败（{{code}}）"
 +      },
 +      "proxyHint": "没有单独绑定代理的账号，对方会用自己的网络连接。"
++    },
++    "refreshProgress": {
++      "queued": "排队中",
++      "running": "刷新中",
++      "done": "已刷新",
++      "failed": "刷新失败",
++      "summary": "已刷新 {{done}} / {{total}}"
      }
    },
    "codebuddy": {
 diff --git a/src/locales/zh-tw.json b/src/locales/zh-tw.json
-index c66576e..1aa86b9 100644
+index c66576e..a026b94 100644
 --- a/src/locales/zh-tw.json
 +++ b/src/locales/zh-tw.json
 @@ -3430,20 +3430,31 @@
@@ -13354,7 +15023,7 @@ index c66576e..1aa86b9 100644
      },
      "teamHistory": {
        "title": "原 Team 席位額度（本機快照）",
-@@ -7434,6 +7445,110 @@
+@@ -7434,6 +7445,121 @@
        "legacyReasonQuota": "低額度使用",
        "legacyReasonManual": "手動重設",
        "legacyReasonCheck": "背景檢查"
@@ -13362,7 +15031,11 @@ index c66576e..1aa86b9 100644
 +    "networkError": {
 +      "connect": "代理或網路沒有連通，自動重試後仍失敗，請檢查代理是否可用。",
 +      "timeout": "連線代理或伺服器逾時，請稍後重試或換一個代理。",
-+      "interrupted": "連線中途中斷，請重試；經常出現時建議換一個代理。"
++      "interrupted": "連線中途中斷，請重試；經常出現時建議換一個代理。",
++      "proxyAuth": "代理的使用者名稱或密碼不正確，請檢查。",
++      "proxyUnreachable": "試了幾次都連不上代理，代理可能已停用或不穩定。",
++      "proxyTarget": "代理連得上，但它連不到 OpenAI，請換一個代理。",
++      "proxyTimeout": "代理太慢，等待逾時，請重試或換一個代理。"
 +    },
 +    "remotePool": {
 +      "title": "號池額度",
@@ -13462,6 +15135,13 @@ index c66576e..1aa86b9 100644
 +        "generic": "操作失敗（{{code}}）"
 +      },
 +      "proxyHint": "沒有單獨綁定代理的帳號，對方會用自己的網路連線。"
++    },
++    "refreshProgress": {
++      "queued": "排隊中",
++      "running": "重新整理中",
++      "done": "已重新整理",
++      "failed": "重新整理失敗",
++      "summary": "已重新整理 {{done}} / {{total}}"
      }
    },
    "githubCopilot": {
@@ -13508,10 +15188,18 @@ index d7040b4..79660f4 100644
  .codex-account-dialog > .modal-tabs { flex-wrap: nowrap; overflow-x: auto; }
  .codex-account-dialog > .modal-tabs > .modal-tab { appearance: none; flex: 1 0 auto; min-width: max-content; height: 32px; padding: 0 8px; font-family: inherit; line-height: 1.4; white-space: nowrap; }
 diff --git a/src/pages/CodexAccountsOverviewPanel.tsx b/src/pages/CodexAccountsOverviewPanel.tsx
-index 57e49c3..36d6108 100644
+index 57e49c3..40ea2d4 100644
 --- a/src/pages/CodexAccountsOverviewPanel.tsx
 +++ b/src/pages/CodexAccountsOverviewPanel.tsx
-@@ -40,6 +40,7 @@ import { AccountRecycleBinButton, AccountRecycleBinModal } from "../components/A
+@@ -1,5 +1,7 @@
+ import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
+ import { CodexAcpPoolQuota } from "../components/codex/CodexAcpPoolQuota";
++import { useCodexQuotaRefreshProgress } from "../hooks/useCodexQuotaRefreshProgress";
++import { summarizeQuotaRefresh } from "../utils/codexQuotaRefreshProgress";
+ import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
+ import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
+ import { Fragment, useEffect, useRef, useState } from "react";
+@@ -40,6 +42,7 @@ import { AccountRecycleBinButton, AccountRecycleBinModal } from "../components/A
  import { emitAccountsChanged } from "../utils/accountSyncEvents";
  import { PELICAN_GROUPS_CHANGED } from "../components/codex/pelican/PelicanResults";
  import { filterCodexSavedProviders } from "./codexAccountsControllerModel";
@@ -13519,7 +15207,16 @@ index 57e49c3..36d6108 100644
  
  
  /** 渲染 CodexAccountsView 的 activeTab === "overview" 业务面板。 */
-@@ -413,7 +414,7 @@ export function CodexAccountsOverviewPanel(
+@@ -384,6 +387,8 @@ export function CodexAccountsOverviewPanel(
+   }, [activeAccountNoteMode, accountNoteFieldErrors.twoFactorSecret]);
+   const quickSwitchDialogRef = useRef<HTMLDivElement>(null);
+   useEscCloseTopmost(Boolean(quickSwitchAccountId), closeQuickSwitchModal, quickSwitchDialogRef);
++  // 「刷新全部 / 刷新分组」的总进度，显示在按钮上
++  const refreshProgress = summarizeQuotaRefresh(useCodexQuotaRefreshProgress((state) => state.states));
+   const [quickSwitchProviderSearch, setQuickSwitchProviderSearch] = useState("");
+   const visibleQuickSwitchProviders = filterCodexSavedProviders(managedProviders, quickSwitchProviderSearch);
+   useEffect(() => {
+@@ -413,7 +418,7 @@ export function CodexAccountsOverviewPanel(
              <div
                className={`message-bar ${message.tone === "error" ? "error" : "success"}`}
              >
@@ -13528,7 +15225,28 @@ index 57e49c3..36d6108 100644
                <button onClick={() => setMessage(null)}>
                  <X size={14} />
                </button>
-@@ -2103,7 +2104,7 @@ export function CodexAccountsOverviewPanel(
+@@ -613,15 +618,18 @@ export function CodexAccountsOverviewPanel(
+                 accounts={accounts} currentId={overviewCurrentAccountId} items={props.filteredAccounts} pagination={pagination}
+                 open={props.showAddModal || props.batchImportOpen} close={props.closeCodexAddModal} busy={props.importing || props.addStatus === 'loading'} />
+               <button
+-                className="btn btn-secondary icon-only"
++                className={`btn btn-secondary ${refreshProgress ? "codex-refresh-all-progress" : "icon-only"}`}
+                 onClick={() => { void planOverview.reload(); handleRefreshAll(); }}
+                 disabled={refreshingAll || planOverview.loading || overviewAccounts.length === 0}
+-                title={t("common.shared.refreshAll", "刷新全部")}
++                title={refreshProgress
++                  ? t("codex.refreshProgress.summary", refreshProgress)
++                  : t("common.shared.refreshAll", "刷新全部")}
+               >
+                 <RefreshCw
+                   size={14}
+                   className={refreshingAll ? "loading-spinner" : ""}
+                 />
++                {refreshProgress && <span>{refreshProgress.done}/{refreshProgress.total}</span>}
+               </button>
+               <ResponsiveDisclosure>
+                 <button
+@@ -2103,7 +2111,7 @@ export function CodexAccountsOverviewPanel(
                  </div>
                  <div className="modal-body">
                    <ModalErrorMessage
@@ -14381,19 +16099,45 @@ index fe9572b..fdaa4c7 100644
                  t("common.shared.quota.queryFailed", "配额查询失败"),
              }),
 diff --git a/src/pages/useCodexAccountsRenderers.tsx b/src/pages/useCodexAccountsRenderers.tsx
-index e35bddb..ee69b23 100644
+index e35bddb..8f74ab4 100644
 --- a/src/pages/useCodexAccountsRenderers.tsx
 +++ b/src/pages/useCodexAccountsRenderers.tsx
-@@ -5,6 +5,8 @@ import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
+@@ -5,6 +5,10 @@ import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
  import { CodexPlatformAccount, usePlatformAccountData } from '../components/codex/CodexPlatformAccount';
  import { acpSource } from '../services/acpCodexService';
  import { CodexDeviceRestrictionBadge } from "../components/codex/CodexDeviceRestrictions";
 +import { SharedAccountBadge, SharedAccountRemoveButton } from "../components/codex/sharedPool/SharedAccountBadge";
++import { CodexQuotaRefreshBadge } from "../components/codex/CodexQuotaRefreshBadge";
++import { useCodexQuotaRefreshProgress } from "../hooks/useCodexQuotaRefreshProgress";
 +import { localizeSharedPoolText } from "../utils/codexSharedPoolError";
  import { resolveNewApiQuotaSnapshot } from "../services/modelProviderUsageService";
  import { ModelProviderUsagePanel } from "../components/model-provider/ModelProviderUsagePanel";
  import { resolveCodexAccountDailyUsage } from "./codexApiKeyUsagePanel";
-@@ -508,13 +510,14 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -391,10 +395,15 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+     }
+   };
+ 
++  // 点「刷新全部 / 刷新分组」后每个账号的进度
++  const batchRefreshStates = useCodexQuotaRefreshProgress((state) => state.states);
+   const renderAccountRefreshFeedback = (accountId: string) => {
+     const message = accountRefreshStates.get(accountId);
++    const progress = batchRefreshStates.get(accountId);
+     return (
+       <div className="codex-account-refresh-status" role="status">
++        {/* 单独刷新这个账号的结果更具体（带失败原因），优先显示 */}
++        {progress && !message && <CodexQuotaRefreshBadge state={progress} />}
+         {message && message !== "pending" && (
+           <span className={`codex-account-refresh-feedback ${message.tone}`}>
+             {message.tone === "success" ? <Check size={12} aria-hidden /> : <CircleAlert size={12} aria-hidden />}
+@@ -410,6 +419,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+     provider: Parameters<typeof refreshApiKeyUsage>[1],
+   ) =>
+     accountRefreshStates.get(account.id) === "pending" ||
++    batchRefreshStates.get(account.id) === "running" ||
+     (canRefreshApiKeyUsage(account, provider)
+       ? apiKeyUsageMap[account.id]?.loading === true
+       : refreshing === account.id);
+@@ -508,13 +518,15 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                  (account.requires_reauth || serverRevokedReauth) && (
                  <span
                    className={`codex-status-pill ${reauthNoticeOnly ? "quota-refresh" : "quota-error"} codex-client-auth-status-pill`}
@@ -14406,10 +16150,11 @@ index e35bddb..ee69b23 100644
                )}
                <CodexDeviceRestrictionBadge accountId={account.id} />
 +              <SharedAccountBadge account={account} />
++              {renderAccountRefreshFeedback(account.id)}
              </div>
              <AccountLastUsed accountId={account.id} lastSwitchedAt={account.last_switched_at} createdAt={account.created_at} formatDate={formatDate} />
              <div className="codex-compact-quotas">
-@@ -643,7 +646,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -643,7 +655,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
          const reauthErrorMeta = resolveQuotaErrorMeta(
            !refreshTokenReusedState && account.requires_reauth && account.reauth_reason
              ? {
@@ -14418,7 +16163,7 @@ index e35bddb..ee69b23 100644
                  timestamp: account.token_updated_at || account.last_used,
                }
              : undefined,
-@@ -828,6 +831,8 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -828,6 +840,8 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                (!isApiKeyAccount && hasCodexAccountNoteDetails(account)) ||
                resetCreditControls || canUseCodexAccountProxy(account) || isApiKeyAccount) && (
                <div className="account-sub-line">
@@ -14427,7 +16172,7 @@ index e35bddb..ee69b23 100644
                  {meta.accountContextText && (
                    <span
                      className="codex-login-subline"
-@@ -1132,6 +1137,10 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -1132,6 +1146,10 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                          />
                        </button>
                      )}
@@ -14438,7 +16183,7 @@ index e35bddb..ee69b23 100644
                    <button
                      className="card-action-btn export-btn"
                      onClick={() =>
-@@ -1151,6 +1160,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -1151,6 +1169,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                    >
                      <Trash2 size={14} />
                    </button>
@@ -14446,7 +16191,7 @@ index e35bddb..ee69b23 100644
                  </div>
                </div>
              </div>
-@@ -1879,7 +1889,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -1879,7 +1898,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
          const reauthErrorMeta = resolveQuotaErrorMeta(
            !refreshTokenReusedState && account.requires_reauth && account.reauth_reason
              ? {
@@ -14455,7 +16200,7 @@ index e35bddb..ee69b23 100644
                  timestamp: account.token_updated_at || account.last_used,
                }
              : undefined,
-@@ -2028,6 +2038,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -2028,6 +2047,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                        {t("codex.current", "当前")}
                      </span>
                    )}
@@ -14463,7 +16208,7 @@ index e35bddb..ee69b23 100644
                  </div>
                  {renderAccountRefreshFeedback(account.id)}
                  {renderWakeupResult(account.id)}
-@@ -2352,6 +2363,10 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -2352,6 +2372,10 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                        <Pencil size={14} />
                      </button>
                    )}
@@ -14474,7 +16219,7 @@ index e35bddb..ee69b23 100644
                    <button
                      className="action-btn"
                      onClick={() =>
-@@ -2371,6 +2386,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
+@@ -2371,6 +2395,7 @@ export function useCodexAccountsRenderers(context: Pick<ReturnType<typeof useCod
                    >
                      <Trash2 size={14} />
                    </button>
@@ -14780,6 +16525,55 @@ index ffc4c71..e8966a9 100644
 +  initialized: true,
 +  fetchState: async () => EMPTY_STATE,
  }));
+diff --git a/src/styles/pages/codex-account-cards.css b/src/styles/pages/codex-account-cards.css
+index 46d852f..155dc64 100644
+--- a/src/styles/pages/codex-account-cards.css
++++ b/src/styles/pages/codex-account-cards.css
+@@ -1765,6 +1765,44 @@ html[data-reduced-motion="true"] .codex-accounts-grid .codex-account-card[data-c
+   color: var(--danger);
+ }
+ 
++/* 批量刷新时每个账号的进度 */
++.codex-quota-refresh-badge {
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++  max-width: 100%;
++  color: var(--text-secondary);
++  font-size: 12px;
++  white-space: nowrap;
++}
++
++.codex-quota-refresh-badge > svg {
++  flex: none;
++}
++
++.codex-quota-refresh-badge.running {
++  color: var(--primary);
++}
++
++.codex-quota-refresh-badge.done > svg {
++  color: var(--success);
++}
++
++.codex-quota-refresh-badge.failed > svg {
++  color: var(--danger);
++}
++
++/* 紧凑布局的标题行是横排的，按内容宽度显示，不能被压成零宽 */
++.codex-compact-header > .codex-account-refresh-status {
++  contain: none;
++  flex: none;
++}
++
++.codex-refresh-all-progress {
++  gap: 6px;
++  font-variant-numeric: tabular-nums;
++}
++
+ .codex-account-refresh-feedback-text {
+   min-width: 0;
+   overflow: hidden;
 diff --git a/src/types/codex.ts b/src/types/codex.ts
 index 74aa06c..2247c41 100644
 --- a/src/types/codex.ts
@@ -15043,14 +16837,15 @@ index a5f874d..37e0c7c 100644
    if (isCodexPendingOAuthAccount(account)) {
 diff --git a/src/utils/codexNetworkError.test.ts b/src/utils/codexNetworkError.test.ts
 new file mode 100644
-index 0000000..a47f41e
+index 0000000..0a209dc
 --- /dev/null
 +++ b/src/utils/codexNetworkError.test.ts
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,36 @@
 +/** 网络失败说明的识别测试。 */
 +import assert from 'node:assert/strict';
 +import test from 'node:test';
 +import type { TFunction } from 'i18next';
++import { pelicanError } from '../components/codex/pelican/pelicanUtils';
 +import { codexNetworkErrorText } from './codexNetworkError';
 +
 +/** 直接返回 key，便于断言选中了哪条文案。 */
@@ -15068,12 +16863,26 @@ index 0000000..a47f41e
 +test('其他错误保持原样', () => {
 +  assert.equal(codexNetworkErrorText('API 返回错误 401', t), null);
 +});
++
++test('a known proxy reason replaces the generic text and hides internal codes', () => {
++  const message = 'Codex 上游网络或代理不可用。技术细节: error sending request [connect]: PROXY_AUTH_FAILED';
++  assert.equal(codexNetworkErrorText(message, t), 'codex.networkError.proxyAuth');
++  assert.equal(pelicanError(message, t), 'codex.networkError.proxyAuth');
++  assert.equal(codexNetworkErrorText('error sending request [connect]: PROXY_TARGET_FAILED', t), 'codex.networkError.proxyTarget');
++});
++
++test('a model test no longer shows the raw request error', () => {
++  const old = 'Codex 上游网络或代理不可用。技术细节: error sending request for url (https://chatgpt.com/backend-api/codex/responses)';
++  assert.equal(pelicanError(old, t), 'codex.networkError.connect');
++  // 与网络无关的错误保持原样
++  assert.equal(pelicanError('HTTP 429: limit', t), 'HTTP 429: limit');
++});
 diff --git a/src/utils/codexNetworkError.ts b/src/utils/codexNetworkError.ts
 new file mode 100644
-index 0000000..4631405
+index 0000000..2479e26
 --- /dev/null
 +++ b/src/utils/codexNetworkError.ts
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,37 @@
 +/**
 + * 把后端的网络失败信息换成看得懂的说明。
 + *
@@ -15093,10 +16902,20 @@ index 0000000..4631405
 +  interrupted: 'codex.networkError.interrupted',
 +};
 +
++/** 后端能确定具体原因时给出的代码（见 `codex_socks_dialer.rs`），比笼统的“没连上”更有用。 */
++const PROXY_REASON_KEYS: Record<string, string> = {
++  PROXY_AUTH_FAILED: 'codex.networkError.proxyAuth',
++  PROXY_CONNECT_FAILED: 'codex.networkError.proxyUnreachable',
++  PROXY_TARGET_FAILED: 'codex.networkError.proxyTarget',
++  PROXY_CONNECT_TIMEOUT: 'codex.networkError.proxyTimeout',
++};
++
 +/** 返回网络失败的说明；不是网络失败时返回 null。技术原因附在括号里，方便排查。 */
 +export function codexNetworkErrorText(message: string, t: TFunction): string | null {
 +  const match = NETWORK_ERROR.exec(message);
 +  if (!match) return null;
++  const reason = PROXY_REASON_KEYS[match[2]?.trim() ?? ''];
++  if (reason) return t(reason);
 +  const text = t(NETWORK_ERROR_KEYS[match[1]?.toLowerCase() ?? 'connect']);
 +  const cause = match[2]?.trim();
 +  return cause ? `${text} (${cause})` : text;
@@ -15340,6 +17159,104 @@ index 74c3211..88f4a0d 100644
  }
  
  export interface OauthProxyStateAfterStart {
+diff --git a/src/utils/codexQuotaRefreshProgress.test.ts b/src/utils/codexQuotaRefreshProgress.test.ts
+new file mode 100644
+index 0000000..006fe35
+--- /dev/null
++++ b/src/utils/codexQuotaRefreshProgress.test.ts
+@@ -0,0 +1,34 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {
++  applyQuotaRefreshProgress, clearSettledQuotaRefresh, summarizeQuotaRefresh, type QuotaRefreshStates,
++} from './codexQuotaRefreshProgress.ts';
++
++/** 依次应用几条通知。 */
++const run = (states: QuotaRefreshStates, ...steps: [string[], Parameters<typeof applyQuotaRefreshProgress>[1]['state']][]) =>
++  steps.reduce((current, [accountIds, state]) => applyQuotaRefreshProgress(current, { accountIds, state }), states);
++
++test('every account moves from queued to running to its own result', () => {
++  const started = run(new Map(), [['a', 'b', 'c'], 'queued'], [['a'], 'running']);
++  assert.deepEqual([...started], [['a', 'running'], ['b', 'queued'], ['c', 'queued']]);
++  assert.deepEqual(summarizeQuotaRefresh(started), { done: 0, total: 3 });
++  const later = run(started, [['a'], 'done'], [['b'], 'running'], [['b'], 'failed']);
++  assert.deepEqual([...later], [['a', 'done'], ['b', 'failed'], ['c', 'queued']]);
++  assert.deepEqual(summarizeQuotaRefresh(later), { done: 2, total: 3 });
++});
++
++test('background refreshes never make a card spin', () => {
++  const idle: QuotaRefreshStates = new Map();
++  assert.equal(run(idle, [['x'], 'running'], [['x'], 'done']), idle);
++  assert.equal(summarizeQuotaRefresh(idle), null);
++});
++
++test('a cancelled batch leaves nothing spinning and results fade later', () => {
++  const ended = run(new Map(), [['a', 'b', 'c'], 'queued'], [['a'], 'running'], [['a'], 'done'], [['b'], 'running'], [['a', 'b', 'c'], 'finished']);
++  assert.deepEqual([...ended], [['a', 'done']]);
++  assert.equal(summarizeQuotaRefresh(ended), null);
++  assert.equal(clearSettledQuotaRefresh(ended, ['a', 'b', 'c']).size, 0);
++  // 收起前又点了一次刷新：新的排队状态不能被旧批次清掉
++  const again = run(ended, [['a'], 'queued']);
++  assert.equal(clearSettledQuotaRefresh(again, ['a']), again);
++});
+diff --git a/src/utils/codexQuotaRefreshProgress.ts b/src/utils/codexQuotaRefreshProgress.ts
+new file mode 100644
+index 0000000..00253be
+--- /dev/null
++++ b/src/utils/codexQuotaRefreshProgress.ts
+@@ -0,0 +1,52 @@
++/**
++ * 批量刷新额度的进度：每个账号走到哪一步。
++ *
++ * 输入是后端 `codex_quota_refresh_scheduler.rs` 发来的通知，输出是“账号编号 → 状态”。
++ * 只有先收到“排队”的账号才会被跟踪：后台自动刷新也会发“开始/完成”，但那不是用户点的，
++ * 不应该让卡片突然转起来。
++ */
++
++/** 与后端一致的事件名。 */
++export const QUOTA_REFRESH_PROGRESS_EVENT = 'codex://quota-refresh-progress';
++
++export type QuotaRefreshState = 'queued' | 'running' | 'done' | 'failed';
++export type QuotaRefreshStates = ReadonlyMap<string, QuotaRefreshState>;
++export interface QuotaRefreshProgressPayload {
++  accountIds: string[];
++  /** `finished` 表示这一批整体结束，不是某个账号的状态 */
++  state: QuotaRefreshState | 'finished';
++}
++
++/** 是否已经有结果。 */
++const isSettled = (state: QuotaRefreshState | undefined) => state === 'done' || state === 'failed';
++
++/** 收到一条通知后的新状态；没有变化时返回原对象，避免界面白白重画。 */
++export function applyQuotaRefreshProgress(
++  current: QuotaRefreshStates, { accountIds, state }: QuotaRefreshProgressPayload,
++): QuotaRefreshStates {
++  const next = new Map(current);
++  for (const id of accountIds) {
++    if (state === 'queued') next.set(id, state);
++    // 整批结束时还没有结果的，说明被取消或跳过了，直接撤掉，不能一直转圈
++    else if (state === 'finished') { if (!isSettled(next.get(id))) next.delete(id); }
++    else if (next.has(id)) next.set(id, state);
++  }
++  const changed = next.size !== current.size || [...next].some(([id, value]) => current.get(id) !== value);
++  return changed ? next : current;
++}
++
++/** 收起已经有结果的提示；期间又被重新刷新的账号保留。 */
++export function clearSettledQuotaRefresh(current: QuotaRefreshStates, accountIds: string[]): QuotaRefreshStates {
++  const settled = accountIds.filter((id) => isSettled(current.get(id)));
++  if (!settled.length) return current;
++  const next = new Map(current);
++  settled.forEach((id) => next.delete(id));
++  return next;
++}
++
++/** 总进度；没有正在进行的批次时返回 null。 */
++export function summarizeQuotaRefresh(states: QuotaRefreshStates): { done: number; total: number } | null {
++  const values = [...states.values()];
++  const done = values.filter(isSettled).length;
++  return values.length > done ? { done, total: values.length } : null;
++}
 diff --git a/src/utils/codexSharedPoolAccounts.ts b/src/utils/codexSharedPoolAccounts.ts
 new file mode 100644
 index 0000000..779aaed
@@ -15483,3 +17400,55 @@ index 0000000..ff63f22
 +  window.addEventListener(OPEN_EVENT, handle);
 +  return () => window.removeEventListener(OPEN_EVENT, handle);
 +}
+diff --git a/tests/codex-injected-dialog.test.ts b/tests/codex-injected-dialog.test.ts
+index 311270b..4fca423 100644
+--- a/tests/codex-injected-dialog.test.ts
++++ b/tests/codex-injected-dialog.test.ts
+@@ -204,6 +204,22 @@ test('Antigravity switches quotas and shows only matching chat speed and cache w
+   update({...mixed,usageState:{__binding,__remoteService:{product:'cockpit-tools',
+     budget:{remainingMicrousd:1250000}}}},labels);
+   assert.equal(summary(),'预算 $1.25');
++  // 远程号池：显示各账号剩余之和；Key 没设上限时不再写“不限额”，设了上限才附上预算
++  const windows = (hourly:number, weekly:number) => ({hourly_percentage:hourly,hourly_window_minutes:300,hourly_window_present:true,
++    weekly_percentage:weekly,weekly_window_minutes:10080,weekly_window_present:true});
++  const remotePool = (budget:object, quotas:unknown[]) => update({...mixed,usageState:{__binding,__remoteService:{
++    product:'cockpit-tools',budget,poolQuotas:{total:quotas.length,withoutQuota:0,
++      accounts:quotas.map((quota,i)=>({label:'a' + i + '***@x.com',needsLogin:false,quota}))}}}},labels);
++  remotePool({usedMicrousd:0},[windows(60,40),windows(30,5)]);
++  assert.equal(summary(),'5h 90% · 周 45%');
++  remotePool({remainingMicrousd:1250000},[windows(60,40)]);
++  assert.equal(summary(),'5h 60% · 周 40% · 预算 $1.25');
++  // 周额度用完时 5 小时额度也用不了；没查过配额的账号不能当成 0%
++  remotePool({usedMicrousd:0},[windows(80,0),null]);
++  assert.equal(summary(),'5h 0% · 周 0%');
++  // 服务端是旧版本或全是按量计费账号：没有配额可显示，仍显示预算
++  remotePool({remainingMicrousd:1250000},[]);
++  assert.equal(summary(),'预算 $1.25');
+   modelId = '';
+   model.textContent = 'Antigravity · Gemini 4 Neon';
+   // Exercise the same quota button with both a dedicated account and API Service.
+@@ -363,3 +379,24 @@ test('Codex usage and standalone balance dismiss on outside press across reinjec
+     assert.equal(renders, 1);
+   }
+ });
++
++test('the remote pool table lists every account with its own quota and reset time', () => {
++  const definition = source('codex_app_injection_dialog.js');
++  const scope = {usageLabels:{remotePoolTitle:'号池额度',remotePoolNeedsLogin:'需要重新登录',remotePoolMore:'还有 {{count}} 个',
++    remotePoolMetered:'按量计费账号 {{count}} 个',remotePoolUpdatedAt:'更新于 {{time}}',nextReset:'下次重置',provider:'供应商',
++    remoteBudget:'用量预算',remoteUsed:'已用',remoteGatewayName:'Cockpit 网关',remoteUnlimited:'不限额',quotaTitle:'额度'},
++    missingLabel:'—',fiveHourLabel:'5h',weeklyLabel:'周',window:{},document:{}};
++  const table = runInNewContext(definition.replace('return {render,', 'return {quotaContent, render,'), scope);
++  const reset = Math.floor(Date.now() / 1000) + 3600;
++  const html = table.quotaContent({usageState:{__remoteService:{product:'cockpit-tools',keyLabel:'k',budget:{usedMicrousd:0},
++    poolQuotas:{total:5,withoutQuota:1,accounts:[
++      {label:'ab***@x.com',planType:'plus',needsLogin:false,updatedAt:reset,quota:{hourly_percentage:72,hourly_reset_time:reset,weekly_percentage:35,weekly_reset_time:reset}},
++      {label:'<b>evil</b>',planType:'team',needsLogin:true,quota:null},
++    ]}}}},{badgeKind:'codex',formatMoney:String,shortProductLabel:String});
++  assert.match(html,/ab\*\*\*@x\.com.*72%.*<time>.*35%.*<time>/);
++  assert.match(html,/PLUS/);
++  // 服务端是别人的电脑，名字必须转义，不能当成网页内容执行
++  assert.doesNotMatch(html,/<b>evil/);
++  assert.match(html,/&lt;b&gt;evil.*需要重新登录.*<td>—<\/td><td>—<\/td>/);
++  assert.match(html,/还有 2 个 · 按量计费账号 1 个/);
++});
