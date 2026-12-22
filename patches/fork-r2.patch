@@ -221,219 +221,6 @@ index 0000000..7711ded
 +
 +- 多人共用一个 ChatGPT 账号可能违反 OpenAI 的使用条款，账号有被限制的风险。
 +- 本项目协议是 CC BY-NC-SA 4.0，只允许非商业使用。
-diff --git a/scripts/fork/verify-windows.mjs b/scripts/fork/verify-windows.mjs
-new file mode 100644
-index 0000000..6680a1b
---- /dev/null
-+++ b/scripts/fork/verify-windows.mjs
-@@ -0,0 +1,207 @@
-+/**
-+ * 在真实的 Windows 上检查安装好的软件（由 fork-windows.yml 调用）。
-+ *
-+ * 检查内容：
-+ * 1. 带代理的授权窗口能打开、页面确实经过代理、点关闭能关掉、关掉后能再开。
-+ *    以前这里会白屏且关不掉，只有在真的 Windows 上才能重现。
-+ * 2. 共享号池能开始监听，外部请求能得到正确的拒绝。
-+ *
-+ * 做法：用 WebView2 的调试端口连上主界面，直接调用界面按钮所调用的命令。
-+ * 用法：node verify-windows.mjs <软件路径> <截图目录>
-+ */
-+import { execFileSync, spawn } from 'node:child_process';
-+import fs from 'node:fs';
-+import http from 'node:http';
-+import https from 'node:https';
-+import net from 'node:net';
-+import path from 'node:path';
-+
-+const [exe, shots] = process.argv.slice(2);
-+const DEBUG_PORT = 9222;
-+const PROXY_PORT = 18080;
-+const POOL_PORT = 45455;
-+const AUTH_TITLE = /codex|oauth/i;
-+
-+/** 等待若干毫秒。 */
-+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-+
-+/** 反复检查直到得到结果；超时就报错，说明在等什么。 */
-+async function until(what, check, seconds = 30) {
-+  for (let i = 0; i < seconds * 2; i += 1) {
-+    const value = await check();
-+    if (value) return value;
-+    await sleep(500);
-+  }
-+  throw new Error(`等待超时：${what}`);
-+}
-+
-+/** 执行一段 PowerShell 并返回输出。 */
-+const powershell = (script) => execFileSync('pwsh', ['-NoProfile', '-Command', script], { encoding: 'utf8' });
-+
-+/** 截取整个屏幕。 */
-+function screenshot(name) {
-+  powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-+    $m = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
-+    [System.Drawing.Graphics]::FromImage($m).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-+    $m.Save('${path.join(shots, name)}')`);
-+}
-+
-+/** 列出软件当前可见的窗口；`close` 不为空时，向该窗口发送“点了关闭按钮”的消息。 */
-+function windows(pid, close = '') {
-+  const output = powershell(`Add-Type @'
-+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
-+public class W {
-+  public delegate bool P(IntPtr h, IntPtr l);
-+  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
-+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
-+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr a, IntPtr b);
-+  public static List<string> List(uint pid, string close) {
-+    var r = new List<string>();
-+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
-+      if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(256); GetWindowText(h, s, 256); var t = s.ToString();
-+        if (t.Length > 0) { r.Add(t); if (t == close) PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } }
-+      return true; }, IntPtr.Zero);
-+    return r; } }
-+'@
-+    [W]::List(${pid}, '${close.replaceAll("'", "''")}') | ConvertTo-Json -AsArray -Compress`);
-+  return JSON.parse(output.trim() || '[]');
-+}
-+
-+/** 连接主界面的调试端口，返回“在页面里执行代码”的函数。 */
-+async function connect() {
-+  const page = await until('主界面启动', async () => {
-+    try {
-+      const pages = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json();
-+      return pages.find((item) => item.type === 'page' && /tauri/.test(item.url));
-+    } catch {
-+      return null;
-+    }
-+  }, 90);
-+  const socket = new WebSocket(page.webSocketDebuggerUrl);
-+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-+  let id = 0;
-+  const waiting = new Map();
-+  socket.onmessage = ({ data }) => {
-+    const message = JSON.parse(data);
-+    waiting.get(message.id)?.(message);
-+    waiting.delete(message.id);
-+  };
-+  /** 执行一段代码；20 秒没结果按卡死处理，这正是以前白屏时的表现。 */
-+  return async (expression) => {
-+    id += 1;
-+    const current = id;
-+    const answer = new Promise((resolve) => { waiting.set(current, resolve); });
-+    socket.send(JSON.stringify({
-+      id: current, method: 'Runtime.evaluate',
-+      params: { expression, awaitPromise: true, returnByValue: true },
-+    }));
-+    const message = await Promise.race([answer, sleep(20_000).then(() => null)]);
-+    if (!message) throw new Error(`界面没有响应：${expression.slice(0, 80)}`);
-+    const { result, exceptionDetails } = message.result;
-+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? String(exceptionDetails.exception?.value));
-+    return result.value;
-+  };
-+}
-+
-+/** 本地代理：记下浏览器要去哪里，再转发出去。 */
-+function startProxy(visited) {
-+  const server = http.createServer((request, response) => { visited.push(request.url); response.writeHead(502).end(); });
-+  server.on('connect', (request, client, head) => {
-+    visited.push(request.url);
-+    const [host, port] = request.url.split(':');
-+    const upstream = net.connect(Number(port), host, () => {
-+      client.write('HTTP/1.1 200 OK\r\n\r\n');
-+      upstream.write(head);
-+      upstream.pipe(client).pipe(upstream);
-+    });
-+    upstream.on('error', () => client.destroy());
-+    client.on('error', () => upstream.destroy());
-+  });
-+  return new Promise((resolve) => { server.listen(PROXY_PORT, '127.0.0.1', () => resolve(server)); });
-+}
-+
-+/** 向共享号池发一个没有凭据的请求。 */
-+const askPool = () => new Promise((resolve, reject) => {
-+  https.get({ host: '127.0.0.1', port: POOL_PORT, path: '/v2/pool/snapshot', rejectUnauthorized: false,
-+    headers: { authorization: 'Bearer nobody' } }, (response) => {
-+    let body = '';
-+    response.on('data', (chunk) => { body += chunk; });
-+    response.on('end', () => resolve({ status: response.statusCode, body }));
-+  }).on('error', reject);
-+});
-+
-+fs.mkdirSync(shots, { recursive: true });
-+const visited = [];
-+const proxy = await startProxy(visited);
-+const app = spawn(exe, [], {
-+  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
-+  stdio: 'ignore',
-+});
-+let failure = null;
-+try {
-+  const evaluate = await connect();
-+  /** 调用后端命令，和界面按钮走的是同一条路。 */
-+  const invoke = (command, args = {}) => evaluate(
-+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`
-+    + '.catch((error) => { throw new Error(typeof error === "string" ? error : JSON.stringify(error)); })',
-+  );
-+  await until('界面显示出来', () => evaluate('document.querySelectorAll("nav button").length > 3'), 60);
-+  await sleep(3000);
-+  screenshot('launch.png');
-+  const menu = await evaluate('[...document.querySelectorAll("nav button")].map((b) => b.title).filter(Boolean).join(" | ")');
-+  console.log('菜单：', menu);
-+
-+  // ── 带代理的授权窗口 ──
-+  const before = windows(app.pid);
-+  const login = await invoke('codex_oauth_login_start', {
-+    proxyUrl: `http://127.0.0.1:${PROXY_PORT}`, reauthAccountId: null, proxyResource: null,
-+  });
-+  const authUrl = login.authUrl ?? login.auth_url;
-+  for (const round of [1, 2]) {
-+    visited.length = 0;
-+    await invoke('codex_oauth_open_incognito_window', { authUrl });
-+    const title = await until(`第 ${round} 次打开授权窗口`,
-+      () => windows(app.pid).find((name) => !before.includes(name) && AUTH_TITLE.test(name)));
-+    await until('授权页经过代理', () => visited.some((url) => url.startsWith('auth.openai.com')), 40);
-+    await sleep(6000);
-+    screenshot(`auth-window-${round}.png`);
-+    // 主界面仍有响应，说明没有互相卡死
-+    await evaluate('1 + 1');
-+    windows(app.pid, title);
-+    await until(`第 ${round} 次关闭授权窗口`, () => !windows(app.pid).includes(title), 10);
-+    console.log(`第 ${round} 次：窗口「${title}」已打开、走了代理、已关闭`);
-+  }
-+  await invoke('codex_oauth_login_cancel', { loginId: login.loginId ?? login.login_id, source: 'ci' }).catch(() => {});
-+
-+  // ── 共享号池 ──
-+  const host = await invoke('codex_shared_pool_save_settings', {
-+    input: { enabled: true, port: POOL_PORT, name: 'CI', extraAddresses: [`127.0.0.1:${POOL_PORT}`] },
-+  });
-+  if (!host.running) throw new Error(`共享号池没有启动：${host.error}`);
-+  const answer = await askPool();
-+  if (answer.status !== 401 || !answer.body.includes('invalid_device')) throw new Error(`共享号池答复不对：${JSON.stringify(answer)}`);
-+  await evaluate(`(async () => {
-+    document.querySelector('nav button[title*="Codex API"]')?.click();
-+    await new Promise((resolve) => setTimeout(resolve, 3000));
-+    document.querySelectorAll('button.filter-tab').forEach((b) => { if (b.querySelector('.lucide-share-2')) b.click(); });
-+    await new Promise((resolve) => setTimeout(resolve, 1500));
-+  })()`);
-+  screenshot('shared-pool.png');
-+  await invoke('codex_shared_pool_save_settings', { input: { enabled: false, port: POOL_PORT, name: 'CI', extraAddresses: [] } });
-+  console.log('共享号池：监听正常，未授权请求被拒绝');
-+} catch (error) {
-+  failure = error;
-+  screenshot('failure.png');
-+  console.log('当前窗口：', windows(app.pid), '代理收到：', visited.slice(0, 10));
-+} finally {
-+  app.kill();
-+  proxy.close();
-+}
-+if (failure) {
-+  console.error(failure);
-+  process.exit(1);
-+}
-+process.exit(0);
 diff --git a/src-tauri/src/commands/codex_account_commands.rs b/src-tauri/src/commands/codex_account_commands.rs
 index 6c7ddd3..371d993 100644
 --- a/src-tauri/src/commands/codex_account_commands.rs
@@ -1693,18 +1480,60 @@ index 8fc7ae9..36226fc 100644
      addr.is_private()
  }
 diff --git a/src-tauri/src/modules/codex_oauth.rs b/src-tauri/src/modules/codex_oauth.rs
-index ccad472..32a2c81 100644
+index ccad472..e65034d 100644
 --- a/src-tauri/src/modules/codex_oauth.rs
 +++ b/src-tauri/src/modules/codex_oauth.rs
-@@ -139,12 +139,27 @@ struct PendingOAuthProxy {
+@@ -139,12 +139,68 @@ struct PendingOAuthProxy {
      raw_url: String,
      browser_url: String,
      request_url: String,
+-    tunnel: Option<crate::modules::codex_proxy_engine::NodeTunnel>,
 +    /// true：用户本次主动选择或填写的代理；false：重新授权时沿用账号原有出口。
 +    explicit: bool,
-     tunnel: Option<crate::modules::codex_proxy_engine::NodeTunnel>,
- }
- 
++    tunnel: Option<LocalTunnel>,
++}
++
++/// 浏览器和代理之间的本地一环；丢弃即停止。
++enum LocalTunnel {
++    /// 普通 SOCKS5：自带的中转，提前备好连接，登录页打开快得多
++    Relay(crate::modules::codex_oauth_relay::Relay),
++    /// 其他协议、代理组：由代理内核处理
++    Engine(crate::modules::codex_proxy_engine::NodeTunnel),
++}
++
++impl LocalTunnel {
++    /// 浏览器用的本机地址，不带账号密码。
++    fn url(&self) -> &str {
++        match self {
++            Self::Relay(relay) => relay.url(),
++            Self::Engine(tunnel) => tunnel.proxy_url(),
++        }
++    }
++
++    /// 是否还在运行；已停止的绝不能再用，否则浏览器会一直转圈。
++    fn is_running(&self) -> bool {
++        match self {
++            Self::Relay(relay) => relay.is_running(),
++            Self::Engine(tunnel) => tunnel.is_running(),
++        }
++    }
++}
++
++/// 关掉浏览器自己的后台联网：组件更新、同步、模型下载、使用统计等。
++///
++/// 每次授权都用全新的资料目录，浏览器会把它当成刚安装好，立刻下载几 MB 的东西，而且
++/// 全部走用户的代理。实测 Edge 有 4.6 MB，登录页自己只有 1.2 MB，代理慢时登录页就被挤死。
++/// 这里只关与登录无关的联网，不动证书校验、沙箱等安全功能。
++const NO_BACKGROUND_NETWORK: [&str; 7] = [
++    "--disable-background-networking",
++    "--disable-component-update",
++    "--disable-sync",
++    "--disable-default-apps",
++    "--disable-extensions",
++    "--no-pings",
++    "--disable-domain-reliability",
++];
++
 +/// 当前登录会话正在使用的代理（从租约里拷出来的地址，不持有隧道）。
 +struct ActiveOAuthProxy {
 +    /// 用户选择的原始代理；可能含账号密码，只能写进加密的账号文件，不能进日志或返回前端
@@ -1714,8 +1543,8 @@ index ccad472..32a2c81 100644
 +    /// 给换取令牌的请求用的地址
 +    request_url: String,
 +    explicit: bool,
-+}
-+
+ }
+ 
  pub struct CodexOAuthCompletion {
      pub tokens: CodexTokens,
      pub proxy_url: Option<String>,
@@ -1724,7 +1553,7 @@ index ccad472..32a2c81 100644
  }
  
  lazy_static::lazy_static! {
-@@ -257,7 +272,8 @@ fn install_oauth_state(state: OAuthState, proxy: Option<PendingOAuthProxy>) -> R
+@@ -257,7 +313,8 @@ fn install_oauth_state(state: OAuthState, proxy: Option<PendingOAuthProxy>) -> R
      Ok(())
  }
  
@@ -1734,7 +1563,7 @@ index ccad472..32a2c81 100644
      let guard = OAUTH_PROXY.lock().map_err(|_| "PROXY_OAUTH_UNAVAILABLE")?;
      let proxy = guard
          .as_ref()
-@@ -269,11 +285,12 @@ fn active_proxy(login_id: &str) -> Result<(String, String, String), String> {
+@@ -269,11 +326,12 @@ fn active_proxy(login_id: &str) -> Result<(String, String, String), String> {
                      .is_none_or(|tunnel| tunnel.is_running())
          })
          .ok_or("PROXY_OAUTH_UNAVAILABLE")?;
@@ -1752,7 +1581,7 @@ index ccad472..32a2c81 100644
  }
  
  /// 只读解析：重新授权账号当前的生效出口（账号独立绑定 > 统一代理 > 默认出口）。
-@@ -319,7 +336,26 @@ fn oauth_proxy_matches_request(requested: Option<&str>, normalized: &str) -> boo
+@@ -319,10 +377,33 @@ fn oauth_proxy_matches_request(requested: Option<&str>, normalized: &str) -> boo
      })
  }
  
@@ -1771,16 +1600,24 @@ index ccad472..32a2c81 100644
 +        .map_err(|_| "PROXY_INVALID_URL".to_string())
 +}
 +
-+/// 为一次登录准备代理：不带密码的 HTTP / SOCKS5 直接用，其余先起本地隧道再给浏览器用。
++/// 为一次登录准备代理：不带密码的 HTTP 直接用，SOCKS5 走自带中转，其余由代理内核处理。
 +async fn prepare_proxy(
 +    login_id: String,
 +    input: String,
 +    explicit: bool,
 +) -> Result<PendingOAuthProxy, String> {
      let raw_url = crate::modules::codex_proxy_runtime::normalize_binding(&input)?;
++    if let Some(upstream) = crate::modules::codex_oauth_relay::Upstream::parse(&raw_url) {
++        let relay = crate::modules::codex_oauth_relay::Relay::start(upstream).await?;
++        return Ok(with_tunnel(login_id, raw_url, explicit, LocalTunnel::Relay(relay)));
++    }
      let parsed = Url::parse(&raw_url).map_err(|_| "PROXY_INVALID_URL")?;
-     if matches!(parsed.scheme(), "http" | "socks5")
-@@ -331,6 +367,7 @@ async fn prepare_proxy(login_id: String, input: String) -> Result<PendingOAuthPr
+-    if matches!(parsed.scheme(), "http" | "socks5")
++    if parsed.scheme() == "http"
+         && parsed.username().is_empty()
+         && parsed.password().is_none()
+     {
+@@ -331,18 +412,25 @@ async fn prepare_proxy(login_id: String, input: String) -> Result<PendingOAuthPr
              raw_url: raw_url.clone(),
              browser_url: raw_url.clone(),
              request_url: raw_url,
@@ -1788,15 +1625,28 @@ index ccad472..32a2c81 100644
              tunnel: None,
          });
      }
-@@ -341,6 +378,7 @@ async fn prepare_proxy(login_id: String, input: String) -> Result<PendingOAuthPr
+     let tunnel = crate::modules::codex_proxy_engine::start_desktop(&raw_url).await?;
+-    let loopback = tunnel.proxy_url().to_string();
+-    Ok(PendingOAuthProxy {
++    Ok(with_tunnel(login_id, raw_url, explicit, LocalTunnel::Engine(tunnel)))
++}
++
++/// 浏览器和换取令牌的请求都走同一个本地地址，出口才会一致。
++fn with_tunnel(login_id: String, raw_url: String, explicit: bool, tunnel: LocalTunnel) -> PendingOAuthProxy {
++    let loopback = tunnel.url().to_string();
++    PendingOAuthProxy {
+         login_id,
          raw_url,
          browser_url: loopback.clone(),
          request_url: loopback,
 +        explicit,
          tunnel: Some(tunnel),
-     })
+-    })
++    }
  }
-@@ -858,6 +896,10 @@ fn is_callback_navigation(url: &Url, callback_port: u16) -> bool {
+ 
+ fn ensure_callback_listener_for_state(app_handle: &AppHandle, state: &OAuthState) {
+@@ -858,6 +946,10 @@ fn is_callback_navigation(url: &Url, callback_port: u16) -> bool {
          && url.path() == "/auth/callback"
  }
  
@@ -1807,7 +1657,7 @@ index ccad472..32a2c81 100644
  pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<(), String> {
      hydrate_oauth_state_if_missing();
      let parsed = Url::parse(auth_url.trim())
-@@ -879,8 +921,8 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
+@@ -879,8 +971,8 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
          if cfg!(target_os = "macos") {
              return Err("PROXY_OAUTH_BROWSER_UNSUPPORTED".into());
          }
@@ -1818,7 +1668,39 @@ index ccad472..32a2c81 100644
      } else {
          None
      };
-@@ -900,6 +942,9 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
+@@ -897,9 +989,41 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
+     )
+ }
+ 
++/// 带代理的内置窗口（Windows）的浏览器参数。
++///
++/// 一旦自定义参数，框架就不再替我们加代理参数和默认参数，所以这里必须写全；
++/// 尤其是漏掉 `--proxy-server` 的话，登录页会直接走真实网络。
++#[cfg(any(windows, test))]
++fn webview_arguments(proxy: &Url) -> Result<String, String> {
++    let host = proxy.host_str().ok_or("PROXY_OAUTH_UNAVAILABLE")?;
++    let port = proxy.port_or_known_default().ok_or("PROXY_OAUTH_UNAVAILABLE")?;
++    if !matches!(proxy.scheme(), "http" | "socks5") {
++        return Err("PROXY_OAUTH_UNAVAILABLE".into());
++    }
++    let mut arguments = vec![
++        // 框架的默认值：去掉选中文字时的小菜单等 Edge 附加界面
++        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string(),
++        "--autoplay-policy=no-user-gesture-required".to_string(),
++        format!("--proxy-server={}://{host}:{port}", proxy.scheme()),
++        // 与无痕浏览器一致：不让 WebRTC 绕过代理直连
++        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
++    ];
++    arguments.extend(NO_BACKGROUND_NETWORK.map(str::to_string));
++    Ok(arguments.join(" "))
++}
++
++/// 页面还没显示出来时的窗口标题。代理慢时会先白屏几秒，没有提示会被当成卡死。
++fn loading_title(title: &str) -> String {
++    let chinese = crate::modules::config::get_user_config().language.starts_with("zh");
++    format!("{title} · {}", if chinese { "正在加载，请稍候…" } else { "Loading…" })
++}
++
  /// Shared ephemeral WebView for independent OAuth registrations. The caller
  /// must supply its own session-owned URL and exact loopback callback.
  /// This uses the native WebView, not a shell/browser subprocess on Windows.
@@ -1828,7 +1710,7 @@ index ccad472..32a2c81 100644
  pub(crate) fn build_incognito_oauth_window(
      app: &AppHandle,
      label: &str,
-@@ -911,6 +956,15 @@ pub(crate) fn build_incognito_oauth_window(
+@@ -911,6 +1035,15 @@ pub(crate) fn build_incognito_oauth_window(
  ) -> Result<(), String> {
      if let Some(window) = app.get_webview_window(label) {
          window.destroy().map_err(|_| "OAuth window reset failed")?;
@@ -1844,7 +1726,36 @@ index ccad472..32a2c81 100644
      }
      let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(authorize));
      if let Some(proxy) = browser_proxy {
-@@ -982,7 +1036,69 @@ enum PrivateBrowserKind {
+@@ -924,7 +1057,9 @@ pub(crate) fn build_incognito_oauth_window(
+                 .map_err(|_| "PROXY_OAUTH_UNAVAILABLE")?
+                 .join("oauth-proxy-webview")
+                 .join(login_id);
+-            builder = builder.data_directory(isolated);
++            builder = builder
++                .data_directory(isolated)
++                .additional_browser_args(&webview_arguments(&proxy)?);
+         }
+         builder = builder.proxy_url(proxy).on_new_window(|_, _| {
+             // A separate popup may not inherit this WebView's proxy. Keep the
+@@ -932,8 +1067,16 @@ pub(crate) fn build_incognito_oauth_window(
+             tauri::webview::NewWindowResponse::Deny
+         });
+     }
++    let title = title.to_string();
+     builder
+-        .title(title)
++        .title(loading_title(&title))
++        .on_page_load(move |window, payload| {
++            let text = match payload.event() {
++                tauri::webview::PageLoadEvent::Started => loading_title(&title),
++                tauri::webview::PageLoadEvent::Finished => title.clone(),
++            };
++            let _ = window.set_title(&text);
++        })
+         .inner_size(920.0, 720.0)
+         .min_inner_size(640.0, 560.0)
+         .center()
+@@ -982,7 +1125,70 @@ enum PrivateBrowserKind {
      Firefox,
  }
  
@@ -1906,6 +1817,7 @@ index ccad472..32a2c81 100644
 +            // 全新资料目录会先弹首次运行向导，挡住授权页
 +            args.push("--no-first-run".into());
 +            args.push("--no-default-browser-check".into());
++            args.extend(NO_BACKGROUND_NETWORK.iter().map(Into::into));
 +        }
 +        args.extend(self.launch_args(auth_url).into_iter().map(Into::into));
 +        args
@@ -1914,7 +1826,7 @@ index ccad472..32a2c81 100644
      fn from_system_identifier(identifier: &str) -> Option<Self> {
          let value = identifier.to_ascii_lowercase();
          if value.contains("edge") || value.contains("microsoft-edge") || value.contains("msedge") {
-@@ -1100,6 +1216,7 @@ fn windows_prog_id_executable(prog_id: &str) -> Option<std::path::PathBuf> {
+@@ -1100,6 +1306,7 @@ fn windows_prog_id_executable(prog_id: &str) -> Option<std::path::PathBuf> {
  #[cfg(target_os = "windows")]
  fn open_windows_private_browser(
      auth_url: &str,
@@ -1922,7 +1834,7 @@ index ccad472..32a2c81 100644
  ) -> Result<(std::path::PathBuf, PrivateBrowserKind), String> {
      use std::os::windows::process::CommandExt;
      let default_prog_id = windows_default_browser_prog_id();
-@@ -1115,7 +1232,9 @@ fn open_windows_private_browser(
+@@ -1115,7 +1322,9 @@ fn open_windows_private_browser(
                  .and_then(PrivateBrowserKind::from_system_identifier)
          })?;
          Some((path, kind))
@@ -1933,7 +1845,7 @@ index ccad472..32a2c81 100644
  
      let selected = if let Some(found) = default_resolved {
          Some(found)
-@@ -1232,6 +1351,7 @@ fn open_windows_private_browser(
+@@ -1232,6 +1441,7 @@ fn open_windows_private_browser(
                  candidates.push((std::path::PathBuf::from(root).join(relative_path), kind));
              }
          }
@@ -1941,7 +1853,7 @@ index ccad472..32a2c81 100644
  
          default_kind
              .and_then(|kind| {
-@@ -1247,7 +1367,7 @@ fn open_windows_private_browser(
+@@ -1247,7 +1457,7 @@ fn open_windows_private_browser(
  
      std::process::Command::new(&browser)
          .creation_flags(0x08000000)
@@ -1950,7 +1862,7 @@ index ccad472..32a2c81 100644
          .spawn()
          .map_err(private_browser_launch_error)?;
      Ok((browser, kind))
-@@ -1265,19 +1385,28 @@ fn macos_browser_bundle(kind: PrivateBrowserKind) -> &'static str {
+@@ -1265,19 +1475,28 @@ fn macos_browser_bundle(kind: PrivateBrowserKind) -> &'static str {
      }
  }
  
@@ -1986,7 +1898,7 @@ index ccad472..32a2c81 100644
      use objc2_app_kit::NSWorkspace;
      use objc2_foundation::{NSBundle, NSString, NSURL};
  
-@@ -1290,7 +1419,8 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
+@@ -1290,7 +1509,8 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
              .map(|identifier| identifier.to_string())
              .and_then(|identifier| {
                  PrivateBrowserKind::from_system_identifier(&identifier).map(|kind| (identifier, kind))
@@ -1996,7 +1908,7 @@ index ccad472..32a2c81 100644
          default.or_else(|| {
              [
                  PrivateBrowserKind::Edge,
-@@ -1301,6 +1431,7 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
+@@ -1301,6 +1521,7 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
                  PrivateBrowserKind::Firefox,
              ]
              .into_iter()
@@ -2004,7 +1916,7 @@ index ccad472..32a2c81 100644
              .find_map(|kind| {
                  let bundle = macos_browser_bundle(kind);
                  workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle))
-@@ -1310,7 +1441,7 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
+@@ -1310,7 +1531,7 @@ fn open_macos_private_browser(auth_url: &str) -> Result<(String, PrivateBrowserK
      })
      .ok_or_else(|| "CODEX_PRIVATE_BROWSER_UNAVAILABLE".to_string())?;
      let mut command = std::process::Command::new("/usr/bin/open");
@@ -2013,7 +1925,7 @@ index ccad472..32a2c81 100644
      let output = super::process_timeout::output_with_timeout(&mut command, Duration::from_secs(5))
          .map_err(private_browser_launch_error)?;
      if !output.status.success() {
-@@ -1349,6 +1480,7 @@ fn linux_browser_names(desktop_id: &str) -> &[&str] {
+@@ -1349,6 +1570,7 @@ fn linux_browser_names(desktop_id: &str) -> &[&str] {
  #[cfg(target_os = "linux")]
  fn open_linux_private_browser(
      auth_url: &str,
@@ -2021,7 +1933,7 @@ index ccad472..32a2c81 100644
  ) -> Result<(std::path::PathBuf, PrivateBrowserKind), String> {
      let candidates = [
          ("microsoft-edge", PrivateBrowserKind::Edge),
-@@ -1366,19 +1498,21 @@ fn open_linux_private_browser(
+@@ -1366,19 +1588,21 @@ fn open_linux_private_browser(
      let selected = linux_default_browser()
          .and_then(|desktop_id| {
              linux_browser_names(&desktop_id).iter().find_map(|binary| {
@@ -2045,7 +1957,7 @@ index ccad472..32a2c81 100644
          .spawn()
          .map_err(private_browser_launch_error)?;
      Ok(selected)
-@@ -1389,7 +1523,114 @@ fn private_browser_launch_error(error: impl std::fmt::Display) -> String {
+@@ -1389,7 +1613,125 @@ fn private_browser_launch_error(error: impl std::fmt::Display) -> String {
      "CODEX_PRIVATE_BROWSER_LAUNCH_FAILED".to_string()
  }
  
@@ -2077,6 +1989,16 @@ index ccad472..32a2c81 100644
 +    assert!(new("vless://127.0.0.1:1080").is_err());
 +}
 +
++/// 内置窗口的参数由我们自己写全：代理必须在里面，地址结尾不能带斜杠。
++#[test]
++fn webview_arguments_always_carry_the_proxy() {
++    let text = webview_arguments(&Url::parse("http://127.0.0.1:7890/").unwrap()).unwrap();
++    let words: Vec<_> = text.split(' ').collect();
++    assert!(words.contains(&"--proxy-server=http://127.0.0.1:7890"));
++    assert!(NO_BACKGROUND_NETWORK.iter().all(|flag| words.contains(flag)));
++    assert!(webview_arguments(&Url::parse("vless://127.0.0.1:1").unwrap()).is_err());
++}
++
 +/// 带代理时必须使用独立资料目录和代理参数；不带代理时启动参数与原来完全一致。
 +#[test]
 +fn private_browser_arguments_only_change_when_proxied() {
@@ -2089,6 +2011,7 @@ index ccad472..32a2c81 100644
 +        let args = text(kind.launch_args_with("https://x.test/", Some(&proxy)));
 +        assert!(args.contains(&"--user-data-dir=/tmp/my profile".to_string()));
 +        assert!(args.contains(&"--proxy-server=socks5://127.0.0.1:1080".to_string()));
++        assert!(NO_BACKGROUND_NETWORK.iter().all(|flag| args.iter().any(|arg| arg == flag)));
 +        // 网址必须在最后，且仍是无痕窗口
 +        assert!(args.ends_with(&text(kind.launch_args("https://x.test/").into_iter().map(Into::into).collect())));
 +        assert_eq!(text(kind.launch_args_with("https://x.test/", None)), kind.launch_args("https://x.test/"));
@@ -2161,7 +2084,7 @@ index ccad472..32a2c81 100644
      hydrate_oauth_state_if_missing();
      const INVALID_SESSION: &str = "CODEX_PRIVATE_BROWSER_SESSION_INVALID";
      let parsed = Url::parse(auth_url.trim()).map_err(|_| INVALID_SESSION.to_string())?;
-@@ -1402,25 +1643,49 @@ pub fn open_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
+@@ -1402,25 +1744,49 @@ pub fn open_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
      if pending.expires_at <= now_timestamp() || !authorize_url_matches_pending(&parsed, &pending) {
          return Err(INVALID_SESSION.to_string());
      }
@@ -2217,7 +2140,7 @@ index ccad472..32a2c81 100644
          kind
      };
  
-@@ -1430,8 +1695,8 @@ pub fn open_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
+@@ -1430,8 +1796,8 @@ pub fn open_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
      #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
      {
          logger::log_info(&format!(
@@ -2228,7 +2151,7 @@ index ccad472..32a2c81 100644
          ));
          Ok(())
      }
-@@ -1509,7 +1774,7 @@ pub async fn start_oauth_login(
+@@ -1509,7 +1875,7 @@ pub async fn start_oauth_login(
      // 已有账号重新授权且未显式填写地址时，默认沿用该账号当前生效出口；
      // 首次添加没有账号 ID，因此不会带入任何账号代理。解析失败按错误返回，不静默改走直连。
      let (requested_proxy, proxy_source) = match proxy_url.filter(|value| !value.trim().is_empty()) {
@@ -2237,7 +2160,7 @@ index ccad472..32a2c81 100644
          None => {
              let account_id = reauth_account_id
                  .as_deref()
-@@ -1527,11 +1792,7 @@ pub async fn start_oauth_login(
+@@ -1527,11 +1893,7 @@ pub async fn start_oauth_login(
      let proxy_use = requested_proxy
          .as_deref()
          .map(|value| oauth_proxy_use(proxy_source.unwrap_or("explicit"), value));
@@ -2250,7 +2173,7 @@ index ccad472..32a2c81 100644
      hydrate_oauth_state_if_missing();
      {
          let oauth_state = OAUTH_STATE.lock().unwrap();
-@@ -1551,8 +1812,8 @@ pub async fn start_oauth_login(
+@@ -1551,8 +1913,8 @@ pub async fn start_oauth_login(
              } else {
                  if state.proxy_required != requested_proxy.is_some()
                      || (state.proxy_required
@@ -2261,7 +2184,7 @@ index ccad472..32a2c81 100644
                          }))
                  {
                      return Err("PROXY_OAUTH_SESSION_ACTIVE".into());
-@@ -1576,7 +1837,7 @@ pub async fn start_oauth_login(
+@@ -1576,7 +1938,7 @@ pub async fn start_oauth_login(
      let state_token = generate_base64url_token();
      let login_id = generate_base64url_token();
      let prepared_proxy = if let Some(input) = requested_proxy {
@@ -2270,7 +2193,7 @@ index ccad472..32a2c81 100644
      } else {
          None
      };
-@@ -1867,7 +2128,9 @@ async fn exchange_code_for_token_internal(
+@@ -1867,7 +2229,9 @@ async fn exchange_code_for_token_internal(
          .connect_timeout(TOKEN_REFRESH_TIMEOUT)
          .timeout(TOKEN_REFRESH_TIMEOUT);
      if let Some(proxy_url) = proxy_url {
@@ -2281,7 +2204,7 @@ index ccad472..32a2c81 100644
          builder = builder.no_proxy().proxy(proxy);
      } else {
          builder = crate::utils::http::apply_platform_proxy(builder, "codex")?;
-@@ -1885,16 +2148,16 @@ async fn exchange_code_for_token_internal(
+@@ -1885,16 +2249,16 @@ async fn exchange_code_for_token_internal(
      logger::log_info("Codex OAuth 开始交换 Token");
  
      // 官方 authorization-code exchange 使用 raw auth client，不附加运行时 originator headers。
@@ -2303,7 +2226,7 @@ index ccad472..32a2c81 100644
              }
          })?;
  
-@@ -2029,11 +2292,11 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
+@@ -2029,11 +2393,11 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
          )
      };
  
@@ -2319,7 +2242,7 @@ index ccad472..32a2c81 100644
      };
  
      let tokens = match exchange_code_for_token_internal(
-@@ -2080,6 +2343,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
+@@ -2080,6 +2444,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
      Ok(CodexOAuthCompletion {
          tokens,
          proxy_url: raw_proxy,
@@ -2327,7 +2250,7 @@ index ccad472..32a2c81 100644
      })
  }
  
-@@ -2298,13 +2562,13 @@ pub async fn refresh_access_token_with_account_proxy(
+@@ -2298,13 +2663,13 @@ pub async fn refresh_access_token_with_account_proxy(
  
      logger::log_info("Codex Token 刷新中...");
  
@@ -2348,6 +2271,563 @@ index ccad472..32a2c81 100644
          .await
          .map_err(|e| super::oauth::format_refresh_transport_error("Token 刷新请求失败", e))?;
  
+diff --git a/src-tauri/src/modules/codex_oauth_relay.rs b/src-tauri/src/modules/codex_oauth_relay.rs
+new file mode 100644
+index 0000000..04762e7
+--- /dev/null
++++ b/src-tauri/src/modules/codex_oauth_relay.rs
+@@ -0,0 +1,551 @@
++//! 授权登录用的本地中转：浏览器 → 127.0.0.1 → 用户的 SOCKS5 代理。
++//!
++//! 为什么不直接用代理内核：每开一个新连接都要和 SOCKS5 来回四次（连接、协商、认证、建隧道），
++//! 代理延迟 200 毫秒时就是 0.8 秒，而登录页要开二三十个连接，页面会白屏很久。
++//! 前三步与目标网站无关，可以提前做好存着，浏览器要用时只差最后一步。
++//! 实测同一个代理：首字节从 1.9 秒降到 0.85 秒，整页加载从 10 秒降到 7 秒。
++//!
++//! 输入：用户选择的代理（直连链接，或代理管理里的单个 SOCKS5 节点）。
++//! 输出：一个不带密码的本机 HTTP 代理地址，浏览器和换取令牌的请求都用它。
++//!
++//! 约束：
++//! - 任何情况下都不直连目标，代理不通就报错，绝不暴露真实网络。
++//! - 只监听本机；目标域名交给代理解析，本机不查 DNS。
++//! - 代理地址和密码不写日志，也不出现在错误信息里。
++use std::{
++    collections::VecDeque,
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        Arc, Mutex,
++    },
++    time::{Duration, Instant},
++};
++
++use tokio::{
++    io::{AsyncReadExt, AsyncWriteExt},
++    net::{TcpListener, TcpStream},
++    sync::{Notify, Semaphore},
++    task::{JoinHandle, JoinSet},
++};
++
++/// 备用连接数量。登录页第一波大约同时开这么多连接；再多容易触发代理商的并发限制
++const POOL_SIZE: usize = 8;
++/// 备用连接最多放多久。很多代理会主动断开空闲连接，放太久拿到的多半是断的
++const MAX_IDLE: Duration = Duration::from_secs(25);
++/// 多久没有新请求就不再补充备用连接，避免用户停在登录页时一直白白重连
++const QUIET_AFTER: Duration = Duration::from_secs(40);
++/// 与代理完成连接和认证的时限
++const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
++/// 代理连接目标网站的时限
++const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
++/// 同时处理的浏览器连接上限
++const MAX_CONNECTIONS: usize = 128;
++/// 浏览器请求头的大小上限
++const MAX_HEAD: usize = 16 * 1024;
++
++/// 上游 SOCKS5 代理。含密码，不实现 `Debug`，防止被顺手打进日志。
++#[derive(Clone, PartialEq, Eq)]
++pub struct Upstream {
++    host: String,
++    port: u16,
++    /// （用户名，密码）；没有则不认证
++    auth: Option<(String, String)>,
++}
++
++impl Upstream {
++    /// 从用户选择的代理里识别出“单个普通 SOCKS5”；其他类型返回空，交给代理内核处理。
++    pub fn parse(raw: &str) -> Option<Self> {
++        use super::codex_proxy_catalog_binding as binding;
++        if raw.starts_with(binding::PREFIX) {
++            let mut outbounds = binding::outbounds(raw).ok()?.into_iter();
++            // 有多个出站说明是代理组或带前置代理，必须由内核处理
++            return match (outbounds.next(), outbounds.next()) {
++                (Some(outbound), None) => Self::from_node(outbound.get("proxy")?),
++                _ => None,
++            };
++        }
++        let url = url::Url::parse(raw).ok()?;
++        if !matches!(url.scheme(), "socks5" | "socks5h") {
++            return None;
++        }
++        let decode = |text: &str| urlencoding::decode(text).ok().map(|text| text.into_owned());
++        let auth = if url.username().is_empty() {
++            None
++        } else {
++            Some((decode(url.username())?, decode(url.password().unwrap_or_default())?))
++        };
++        Self::new(url.host_str()?, url.port()?, auth)
++    }
++
++    /// 从代理管理的节点内容识别。
++    fn from_node(node: &serde_json::Value) -> Option<Self> {
++        let plain = node["type"] == "socks5"
++            && node["tls"] != true
++            && node["dialer-proxy"].as_str().is_none_or(str::is_empty)
++            // 指定了网卡等特殊出站方式的，只有内核支持
++            && node["interface-name"].is_null()
++            && node["routing-mark"].is_null();
++        if !plain {
++            return None;
++        }
++        let user = node["username"].as_str().filter(|user| !user.is_empty());
++        let auth = user.map(|user| (user.into(), node["password"].as_str().unwrap_or_default().into()));
++        Self::new(node["server"].as_str()?, u16::try_from(node["port"].as_u64()?).ok()?, auth)
++    }
++
++    /// 校验并构造。协议规定用户名和密码各不超过 255 字节，且用户名不能为空。
++    fn new(host: &str, port: u16, auth: Option<(String, String)>) -> Option<Self> {
++        let host = host.trim_start_matches('[').trim_end_matches(']');
++        let valid = !host.is_empty()
++            && port != 0
++            && auth.as_ref().is_none_or(|(user, password)| {
++                (1..=255).contains(&user.len()) && password.len() <= 255
++            });
++        valid.then(|| Self { host: host.into(), port, auth })
++    }
++
++    /// 与代理完成连接、协商和认证，停在“还没指定目标”的状态。
++    ///
++    /// `pipelined` 为真时把协商和认证一次发出，少等一个来回。我们只声明一种认证方式，
++    /// 服务器没有别的选择，所以不必等它答复；个别代理不接受时由调用方改回逐步发送。
++    async fn dial(&self, pipelined: bool) -> Result<TcpStream, String> {
++        tokio::time::timeout(DIAL_TIMEOUT, self.handshake(pipelined))
++            .await
++            .map_err(|_| "PROXY_CONNECT_FAILED")?
++    }
++
++    /// `dial` 的主体，不含时限。
++    async fn handshake(&self, pipelined: bool) -> Result<TcpStream, String> {
++        let failed = |_: std::io::Error| "PROXY_CONNECT_FAILED".to_string();
++        let mut stream = TcpStream::connect((self.host.as_str(), self.port)).await.map_err(failed)?;
++        // 都是很小的包，攒着不发会平白多等几十毫秒
++        let _ = stream.set_nodelay(true);
++        let method = if self.auth.is_some() { 2 } else { 0 };
++        let greeting = [5, 1, method];
++        let login = self.auth.as_ref().map(|(user, password)| {
++            let mut bytes = vec![1, user.len() as u8];
++            bytes.extend_from_slice(user.as_bytes());
++            bytes.push(password.len() as u8);
++            bytes.extend_from_slice(password.as_bytes());
++            bytes
++        });
++        let mut reply = [0; 2];
++        match &login {
++            Some(login) if pipelined => {
++                stream.write_all(&[&greeting[..], login].concat()).await.map_err(failed)?;
++                stream.read_exact(&mut reply).await.map_err(failed)?;
++            }
++            _ => {
++                stream.write_all(&greeting).await.map_err(failed)?;
++                stream.read_exact(&mut reply).await.map_err(failed)?;
++            }
++        }
++        if reply != [5, method] {
++            // 代理要求别的认证方式，多半是漏填或多填了账号密码
++            return Err("PROXY_AUTH_FAILED".into());
++        }
++        if let Some(login) = &login {
++            if !pipelined {
++                stream.write_all(login).await.map_err(failed)?;
++            }
++            stream.read_exact(&mut reply).await.map_err(failed)?;
++            if reply[1] != 0 {
++                return Err("PROXY_AUTH_FAILED".into());
++            }
++        }
++        Ok(stream)
++    }
++}
++
++/// 指定目标失败的两种原因，处理方式不同。
++enum OpenError {
++    /// 连接已经断了，换一条再试
++    Stale,
++    /// 代理明确答复连不上目标，再试也一样
++    Refused,
++}
++
++/// 在已认证的连接上指定目标网站。
++async fn open(stream: &mut TcpStream, host: &str, port: u16) -> Result<(), OpenError> {
++    let mut request = vec![5, 1, 0];
++    match host.parse::<std::net::IpAddr>() {
++        Ok(std::net::IpAddr::V4(ip)) => {
++            request.push(1);
++            request.extend_from_slice(&ip.octets());
++        }
++        Ok(std::net::IpAddr::V6(ip)) => {
++            request.push(4);
++            request.extend_from_slice(&ip.octets());
++        }
++        // 域名原样交给代理解析：本机查 DNS 会暴露要访问的网站，结果也可能被污染
++        Err(_) => {
++            request.extend_from_slice(&[3, u8::try_from(host.len()).map_err(|_| OpenError::Refused)?]);
++            request.extend_from_slice(host.as_bytes());
++        }
++    }
++    request.extend_from_slice(&port.to_be_bytes());
++    let exchange = async {
++        stream.write_all(&request).await?;
++        let mut head = [0; 4];
++        stream.read_exact(&mut head).await?;
++        // 答复里带的地址用不到，但必须读完，否则会混进网页数据
++        let rest = match head[3] {
++            1 => 6,
++            4 => 18,
++            _ => stream.read_u8().await? as usize + 2,
++        };
++        stream.read_exact(&mut vec![0; rest]).await?;
++        Ok::<_, std::io::Error>(head[1])
++    };
++    match tokio::time::timeout(CONNECT_TIMEOUT, exchange).await {
++        Ok(Ok(0)) => Ok(()),
++        Ok(Ok(_)) | Err(_) => Err(OpenError::Refused),
++        Ok(Err(_)) => Err(OpenError::Stale),
++    }
++}
++
++/// 中转的共享状态。
++struct Shared {
++    upstream: Upstream,
++    /// 已认证的备用连接及其建立时间，先进先出
++    pool: Mutex<VecDeque<(TcpStream, Instant)>>,
++    /// 代理是否接受“协商和认证一次发出”
++    pipelined: AtomicBool,
++    last_used: Mutex<Instant>,
++    /// 取走备用连接后唤醒补充任务
++    refill: Notify,
++}
++
++/// 取锁；持锁期间只做简单的队列操作，不会出现中间状态。
++fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(|error| error.into_inner())
++}
++
++impl Shared {
++    /// 新建一条已认证的连接；一次发出不被接受时，改回逐步发送并记住。
++    async fn dial(&self) -> Result<TcpStream, String> {
++        if self.pipelined.load(Ordering::Relaxed) {
++            match self.upstream.dial(true).await {
++                Ok(stream) => return Ok(stream),
++                Err(_) => {
++                    let stream = self.upstream.dial(false).await?;
++                    // 逐步发送成功，才说明问题出在“一次发出”，而不是代理本身不通
++                    self.pipelined.store(false, Ordering::Relaxed);
++                    return Ok(stream);
++                }
++            }
++        }
++        self.upstream.dial(false).await
++    }
++
++    /// 取一条还新鲜的备用连接。
++    fn take(&self) -> Option<TcpStream> {
++        *lock(&self.last_used) = Instant::now();
++        let mut pool = lock(&self.pool);
++        pool.retain(|(_, since)| since.elapsed() < MAX_IDLE);
++        let stream = pool.pop_front().map(|(stream, _)| stream);
++        drop(pool);
++        self.refill.notify_one();
++        stream
++    }
++
++    /// 建立到目标网站的隧道。备用连接可能已被代理断开，断了就换；最后用新连接再试一次。
++    async fn tunnel(&self, host: &str, port: u16) -> Option<TcpStream> {
++        while let Some(mut stream) = self.take() {
++            match open(&mut stream, host, port).await {
++                Ok(()) => return Some(stream),
++                Err(OpenError::Refused) => return None,
++                Err(OpenError::Stale) => {}
++            }
++        }
++        let mut stream = self.dial().await.ok()?;
++        open(&mut stream, host, port).await.ok().map(|()| stream)
++    }
++
++    /// 持续补充备用连接；一段时间没有请求就停下，有新请求再继续。
++    async fn keep_filled(&self) {
++        loop {
++            let missing = {
++                let mut pool = lock(&self.pool);
++                pool.retain(|(_, since)| since.elapsed() < MAX_IDLE);
++                POOL_SIZE.saturating_sub(pool.len())
++            };
++            let active = lock(&self.last_used).elapsed() < QUIET_AFTER;
++            let mut healthy = true;
++            if active && missing > 0 {
++                for result in futures_util::future::join_all((0..missing).map(|_| self.dial())).await {
++                    match result {
++                        Ok(stream) => lock(&self.pool).push_back((stream, Instant::now())),
++                        Err(_) => healthy = false,
++                    }
++                }
++            }
++            if healthy {
++                // 没人取用时，也要定期醒来换掉放太久的
++                let _ = tokio::time::timeout(Duration::from_secs(2), self.refill.notified()).await;
++            } else {
++                // 代理正在出错，稍等再试，不要猛连
++                tokio::time::sleep(Duration::from_secs(2)).await;
++            }
++        }
++    }
++}
++
++/// 读取浏览器的请求头，返回 CONNECT 的目标；不是 CONNECT 或格式不对时返回空。
++async fn read_target(client: &mut TcpStream) -> Option<(String, u16)> {
++    let mut head = Vec::new();
++    while !head.ends_with(b"\r\n\r\n") {
++        // 逐字节读不慢：浏览器在得到答复前不会多发数据，请求头总共也只有几百字节
++        head.push(client.read_u8().await.ok()?);
++        if head.len() > MAX_HEAD {
++            return None;
++        }
++    }
++    let line = std::str::from_utf8(&head).ok()?.lines().next()?.to_string();
++    let mut words = line.split(' ');
++    if words.next() != Some("CONNECT") {
++        return None;
++    }
++    let (host, port) = words.next()?.rsplit_once(':')?;
++    let host = host.trim_start_matches('[').trim_end_matches(']');
++    (!host.is_empty()).then_some((host.to_string(), port.parse().ok()?))
++}
++
++/// 处理浏览器的一个连接。登录全程是 HTTPS，所以只支持 CONNECT。
++async fn serve(shared: Arc<Shared>, mut client: TcpStream) {
++    let _ = client.set_nodelay(true);
++    let head = tokio::time::timeout(Duration::from_secs(15), read_target(&mut client)).await;
++    let Ok(Some((host, port))) = head else {
++        let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n").await;
++        return;
++    };
++    let Some(mut upstream) = shared.tunnel(&host, port).await else {
++        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
++        return;
++    };
++    if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_ok() {
++        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
++    }
++}
++
++/// 正在运行的中转；丢弃即停止监听，并断开所有连接。
++pub struct Relay {
++    url: String,
++    accept: JoinHandle<()>,
++    fill: JoinHandle<()>,
++}
++
++impl Drop for Relay {
++    /// 中止监听任务会连带结束它持有的全部连接任务。
++    fn drop(&mut self) {
++        self.accept.abort();
++        self.fill.abort();
++    }
++}
++
++impl Relay {
++    /// 先确认代理可用再开始监听：账号密码错误要当场告诉用户，而不是让他对着白屏等。
++    pub async fn start(upstream: Upstream) -> Result<Self, String> {
++        let first = upstream.dial(false).await?;
++        let listener =
++            TcpListener::bind(("127.0.0.1", 0)).await.map_err(|_| "PROXY_ENTRY_PORT_UNAVAILABLE")?;
++        let port = listener.local_addr().map_err(|_| "PROXY_ENTRY_PORT_UNAVAILABLE")?.port();
++        let shared = Arc::new(Shared {
++            upstream,
++            pool: Mutex::new(VecDeque::from([(first, Instant::now())])),
++            pipelined: AtomicBool::new(true),
++            last_used: Mutex::new(Instant::now()),
++            refill: Notify::new(),
++        });
++        let filling = shared.clone();
++        let fill = tokio::spawn(async move { filling.keep_filled().await });
++        let accept = tokio::spawn(async move {
++            let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
++            let mut tasks = JoinSet::new();
++            loop {
++                let Ok(slot) = slots.clone().acquire_owned().await else { return };
++                match listener.accept().await {
++                    Ok((client, _)) => {
++                        let shared = shared.clone();
++                        tasks.spawn(async move {
++                            serve(shared, client).await;
++                            drop(slot);
++                        });
++                    }
++                    // 例如系统打开的文件过多，稍等再接受
++                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
++                }
++                while tasks.try_join_next().is_some() {}
++            }
++        });
++        Ok(Self { url: format!("http://127.0.0.1:{port}"), accept, fill })
++    }
++
++    /// 给浏览器用的地址，不带账号密码。
++    pub fn url(&self) -> &str {
++        &self.url
++    }
++
++    /// 是否还在监听。
++    pub fn is_running(&self) -> bool {
++        !self.accept.is_finished()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// 简易 SOCKS5：要求账号密码，记录收到的目标，连上后原样返回数据。
++    /// `strict` 为真时模拟不接受“一次发出”的代理；`greedy_close` 为真时认证后立刻断开一次。
++    async fn proxy(strict: bool, close_first: usize) -> (u16, Arc<Mutex<Vec<String>>>) {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let targets = Arc::new(Mutex::new(Vec::new()));
++        let (seen, left) = (targets.clone(), Arc::new(Mutex::new(close_first)));
++        tokio::spawn(async move {
++            while let Ok((mut stream, _)) = listener.accept().await {
++                let (seen, left) = (seen.clone(), left.clone());
++                tokio::spawn(async move {
++                    let mut greeting = [0; 64];
++                    // 严格的代理只读协商的三个字节；后面还跟着数据就直接断开
++                    let size = stream.read(&mut greeting).await.unwrap_or(0);
++                    if size < 3 || (strict && size > 3) {
++                        return;
++                    }
++                    if greeting[2] != 2 {
++                        let _ = stream.write_all(&[5, 255]).await;
++                        return;
++                    }
++                    stream.write_all(&[5, 2]).await.unwrap();
++                    let mut login = greeting[3..size].to_vec();
++                    if login.is_empty() {
++                        let mut buffer = [0; 64];
++                        let size = stream.read(&mut buffer).await.unwrap_or(0);
++                        login = buffer[..size].to_vec();
++                    }
++                    let good = login == b"\x01\x04demo\x06p@ss:1";
++                    stream.write_all(&[1, u8::from(!good)]).await.unwrap();
++                    if !good {
++                        return;
++                    }
++                    {
++                        let mut left = left.lock().unwrap();
++                        if *left > 0 {
++                            *left -= 1;
++                            return;
++                        }
++                    }
++                    let mut head = [0; 5];
++                    if stream.read_exact(&mut head).await.is_err() {
++                        return;
++                    }
++                    let mut name = vec![0; head[4] as usize + 2];
++                    stream.read_exact(&mut name).await.unwrap();
++                    let host = String::from_utf8_lossy(&name[..name.len() - 2]).to_string();
++                    let refused = host.starts_with("blocked");
++                    seen.lock().unwrap().push(host);
++                    stream.write_all(&[5, u8::from(refused) * 5, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
++                    let (mut read, mut write) = stream.split();
++                    let _ = tokio::io::copy(&mut read, &mut write).await;
++                });
++            }
++        });
++        (port, targets)
++    }
++
++    /// 指向测试代理的上游。
++    fn upstream(port: u16, password: &str) -> Upstream {
++        Upstream::new("127.0.0.1", port, Some(("demo".into(), password.into()))).unwrap()
++    }
++
++    /// 像浏览器那样发 CONNECT，返回状态码；成功时顺便确认数据能原样来回。
++    async fn browse(relay: &Relay, target: &str) -> u16 {
++        let mut stream = TcpStream::connect(relay.url().trim_start_matches("http://")).await.unwrap();
++        stream.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes()).await.unwrap();
++        let mut head = Vec::new();
++        while !head.ends_with(b"\r\n\r\n") {
++            head.push(stream.read_u8().await.unwrap());
++        }
++        let status = std::str::from_utf8(&head).unwrap()[9..12].parse().unwrap();
++        if status == 200 {
++            stream.write_all(b"hello").await.unwrap();
++            let mut echo = [0; 5];
++            stream.read_exact(&mut echo).await.unwrap();
++            assert_eq!(&echo, b"hello");
++        }
++        status
++    }
++
++    /// 正常代理和不接受“一次发出”的代理都能用；域名原样交给代理解析。
++    #[tokio::test]
++    async fn relays_through_lenient_and_strict_proxies() {
++        for strict in [false, true] {
++            let (port, targets) = proxy(strict, 0).await;
++            let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
++            for _ in 0..12 {
++                assert_eq!(browse(&relay, "auth.openai.com:443").await, 200, "strict={strict}");
++            }
++            assert!(targets.lock().unwrap().iter().all(|host| host == "auth.openai.com"));
++            assert_eq!(browse(&relay, "blocked.test:443").await, 502);
++        }
++    }
++
++    /// 备用连接被代理断开后自动换新的，浏览器感觉不到。
++    #[tokio::test]
++    async fn stale_connections_are_replaced() {
++        let (port, _) = proxy(false, 5).await;
++        let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        for _ in 0..6 {
++            assert_eq!(browse(&relay, "auth.openai.com:443").await, 200);
++        }
++    }
++
++    /// 账号密码错误当场报出；停止后端口立即释放，已有连接也断开。
++    #[tokio::test]
++    async fn wrong_password_fails_at_once_and_drop_stops_everything() {
++        let (port, _) = proxy(false, 0).await;
++        assert_eq!(Relay::start(upstream(port, "wrong")).await.err().as_deref(), Some("PROXY_AUTH_FAILED"));
++        let relay = Relay::start(upstream(port, "p@ss:1")).await.unwrap();
++        let address = relay.url().trim_start_matches("http://").to_string();
++        let mut open = TcpStream::connect(&address).await.unwrap();
++        open.write_all(b"CONNECT a.test:443 HTTP/1.1\r\n\r\n").await.unwrap();
++        assert!(open.read(&mut [0; 64]).await.unwrap() > 0);
++        assert!(relay.is_running());
++        drop(relay);
++        tokio::time::sleep(Duration::from_millis(100)).await;
++        assert!(TcpStream::connect(&address).await.is_err());
++        assert_eq!(open.read(&mut [0; 8]).await.unwrap_or(0), 0);
++    }
++
++    /// 只接管单个普通 SOCKS5；其他协议、代理组、带前置代理的都交给内核。
++    #[test]
++    fn only_plain_socks5_is_recognised() {
++        let parsed = Upstream::parse("socks5://demo:p%40ss%3A1@1.2.3.4:1080").unwrap();
++        assert!(parsed == Upstream::new("1.2.3.4", 1080, Some(("demo".into(), "p@ss:1".into()))).unwrap());
++        assert!(Upstream::parse("socks5://1.2.3.4:1080").unwrap().auth.is_none());
++        for raw in ["http://1.2.3.4:8080", "vless://id@1.2.3.4:443", "socks5://1.2.3.4", "cockpit-proxy://broken"] {
++            assert!(Upstream::parse(raw).is_none(), "{raw}");
++        }
++        let node = serde_json::json!({"type":"socks5","server":"1.2.3.4","port":1080,"username":"demo","password":"p@ss:1"});
++        assert!(Upstream::from_node(&node).unwrap() == parsed);
++        for (key, value) in [("tls", serde_json::json!(true)), ("dialer-proxy", serde_json::json!("other")), ("type", serde_json::json!("http"))] {
++            let mut other = node.clone();
++            other[key] = value;
++            assert!(Upstream::from_node(&other).is_none(), "{key}");
++        }
++    }
++
++    /// 手动测速：用真实代理启动中转，把本机端口写进文件，保持一段时间供浏览器使用。
++    /// 环境变量：`COCKPIT_LIVE_SOCKS5` 代理链接，`COCKPIT_LIVE_PORT_FILE` 端口文件。
++    #[tokio::test(flavor = "multi_thread")]
++    #[ignore = "需要真实代理，手动运行"]
++    async fn live_relay() {
++        let raw = std::env::var("COCKPIT_LIVE_SOCKS5").unwrap();
++        let relay = Relay::start(Upstream::parse(&raw).unwrap()).await.unwrap();
++        let port = relay.url().rsplit(':').next().unwrap();
++        std::fs::write(std::env::var("COCKPIT_LIVE_PORT_FILE").unwrap(), port).unwrap();
++        tokio::time::sleep(Duration::from_secs(75)).await;
++    }
++}
 diff --git a/src-tauri/src/modules/codex_proxy_catalog.rs b/src-tauri/src/modules/codex_proxy_catalog.rs
 index cb689c9..f4c83c1 100644
 --- a/src-tauri/src/modules/codex_proxy_catalog.rs
@@ -8340,10 +8820,10 @@ index a5df0a5..4871bae 100644
          Some(parts) => parts,
          None => return email.to_string(),
 diff --git a/src-tauri/src/modules/mod.rs b/src-tauri/src/modules/mod.rs
-index d14c507..9432e2a 100644
+index d14c507..ec4491c 100644
 --- a/src-tauri/src/modules/mod.rs
 +++ b/src-tauri/src/modules/mod.rs
-@@ -118,6 +118,7 @@ pub mod codex_instance;
+@@ -118,12 +118,14 @@ pub mod codex_instance;
  pub mod codex_profile_copy;
  pub mod codex_local_access;
  pub(crate) mod codex_remote_service;
@@ -8351,6 +8831,13 @@ index d14c507..9432e2a 100644
  pub(crate) mod codex_request_summary;
  pub mod codex_native_api;
  pub(crate) mod codex_continuity_worker;
+ pub mod codex_api_identity;
+ pub mod codex_managed_model_catalog_version;
+ pub mod codex_oauth;
++mod codex_oauth_relay;
+ pub mod authorization_browser;
+ pub(crate) mod codex_provider_protocol;
+ pub(crate) mod codex_provider_discovered_models;
 diff --git a/src-tauri/src/modules/oauth.rs b/src-tauri/src/modules/oauth.rs
 index a523fc0..8652f90 100644
 --- a/src-tauri/src/modules/oauth.rs
@@ -13607,7 +14094,7 @@ index f6fdb8b..3c74483 100644
                t("common.shared.quota.queryFailed", "配额查询失败"),
            }),
 diff --git a/src/pages/useCodexAccountsOAuthController.ts b/src/pages/useCodexAccountsOAuthController.ts
-index 2e23d90..f40770c 100644
+index 2e23d90..a20409c 100644
 --- a/src/pages/useCodexAccountsOAuthController.ts
 +++ b/src/pages/useCodexAccountsOAuthController.ts
 @@ -21,6 +21,8 @@ import { emitAccountsChanged } from "../utils/accountSyncEvents";
@@ -13655,7 +14142,7 @@ index 2e23d90..f40770c 100644
    );
      const [oauthUrlCopied, setOauthUrlCopied] = useState(false);
      const [oauthPrepareError, setOauthPrepareError] = useState<string | null>(
-@@ -1062,6 +1067,11 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1062,7 +1067,14 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        if (!oauthProxyEnabled) return raw;
        if (raw.includes("PROXY_ENGINE_MISSING")) return t("codex.proxy.engineMissing");
        if (raw.includes("PROXY_OAUTH_BROWSER_UNSUPPORTED")) return t("codex.oauthProxy.macUnavailable");
@@ -13665,9 +14152,12 @@ index 2e23d90..f40770c 100644
 +      // 选中的代理可能刚被删除或正在刷新，沿用代理管理里的说明
 +      if (raw.startsWith("CATALOG_") || raw.startsWith("PROXY_RESOURCE_")) return t(catalogErrorKey(raw));
        if (raw.includes("CODEX_OAUTH_START_BUSY") || raw.includes("PROXY_OAUTH_SESSION_ACTIVE")) return t("codex.oauthProxy.busy");
++      // 账号密码不对时说清楚，别让用户以为是代理连不上
++      if (raw.includes("PROXY_AUTH_FAILED")) return t("common.networkErrors.proxyAuth", { proxy: "SOCKS5" });
        if (raw.startsWith("PROXY_")) return t("codex.oauthProxy.connectFailed");
        return raw;
-@@ -1111,16 +1121,18 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+     }, [oauthProxyEnabled, t]);
+@@ -1111,16 +1123,18 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
      const resolveCompletedOauthAccount = useCallback(async (loginId: string) => {
        const completed = oauthCompletedAccountRef.current;
        if (completed?.loginId === loginId) return completed.account;
@@ -13688,7 +14178,7 @@ index 2e23d90..f40770c 100644
  
      const completeOauthSuccess = useCallback(
        async (account?: CodexAccount | null) => {
-@@ -1325,12 +1337,15 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1325,12 +1339,15 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
          if (!reauthTargetAccountId) guideAdded("codex", account);
          else if (!cliPrepared && (reauthRetrySwitch || reauthRetryInstance)) guideUsed("codex", reauthTargetAccountId);
          setAddStatus("success");
@@ -13708,7 +14198,7 @@ index 2e23d90..f40770c 100644
          clearCompletedLogin();
          setOauthUrl("");
          setOauthUrlCopied(false);
-@@ -1350,7 +1365,8 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1350,7 +1367,8 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
            if (completedAttempt !== oauthAttemptSeqRef.current || addStatusRef.current !== "success") return;
            setShowAddModal(false);
            resetAddModalState();
@@ -13718,7 +14208,7 @@ index 2e23d90..f40770c 100644
        },
        [
          assignCodexAccountsToTargetGroup,
-@@ -1557,8 +1573,11 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1557,8 +1575,11 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
          setOauthProxyEnabled(enabled);
          if (enabled) setOauthMethod("browser");
          // 账号出口模式下允许留空输入框，由后端解析地址；重新打开开关时沿用已确认的出口。
@@ -13732,7 +14222,7 @@ index 2e23d90..f40770c 100644
        } catch (error) {
          if (sequence === oauthProxyChangeSequence.current && showAddModalRef.current) {
            setOauthPrepareError(t("codex.oauthProxy.cancelFailed", { error: String(error) }));
-@@ -1571,11 +1590,8 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1571,11 +1592,8 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        }
      };
  
@@ -13746,7 +14236,7 @@ index 2e23d90..f40770c 100644
        if (oauthProxyReady || oauthProxyChanging.current || oauthCancelLoginId.current) {
          const sequence = ++oauthProxyChangeSequence.current;
          oauthProxyChanging.current = true;
-@@ -1593,8 +1609,29 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1593,8 +1611,29 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        }
      };
  
@@ -13777,7 +14267,7 @@ index 2e23d90..f40770c 100644
          setOauthProxyFieldError(t("codex.oauthProxy.required"));
          return;
        }
-@@ -1639,11 +1676,13 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1639,11 +1678,13 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
          input: oauthProxyInput,
          usesAccountExit: oauthProxyUsesAccountExit,
          reauthAccountId: reauthTargetAccountId,
@@ -13791,7 +14281,7 @@ index 2e23d90..f40770c 100644
          )
          .then(async ({ loginId, authUrl, proxy }) => {
            if (attemptSeq !== oauthAttemptSeqRef.current) {
-@@ -1700,6 +1739,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1700,6 +1741,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        oauthLog,
        oauthProxyEnabled,
        oauthProxyInput,
@@ -13799,7 +14289,7 @@ index 2e23d90..f40770c 100644
        oauthProxyUsesAccountExit,
        reauthTargetAccountId,
        cancelOauthSession,
-@@ -1777,6 +1817,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1777,6 +1819,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
          oauthProxyUsesAccountExit ||
          Boolean(oauthProxyExitLabel) ||
          Boolean(oauthProxyDefaultAccountId) ||
@@ -13807,7 +14297,7 @@ index 2e23d90..f40770c 100644
          oauthProxyInput.length > 0 ||
          Boolean(oauthUrl) ||
          Boolean(oauthTimeoutInfo) ||
-@@ -1804,6 +1845,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1804,6 +1847,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        oauthCompletingRef.current = false;
        oauthLoginIdRef.current = null;
        oauthCompletedAccountRef.current = null;
@@ -13815,7 +14305,7 @@ index 2e23d90..f40770c 100644
        setOauthUrl("");
        setOauthUrlCopied(false);
        setOauthTimeoutInfo(null);
-@@ -1821,6 +1863,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1821,6 +1865,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        setOauthProxyEnabled(false);
        setOauthProxyReady(false);
        setOauthProxyInput("");
@@ -13823,7 +14313,7 @@ index 2e23d90..f40770c 100644
        setOauthProxyFieldError(null);
        setOauthProxyUsesAccountExit(false);
        setOauthProxyExitLabel(null);
-@@ -1842,6 +1885,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1842,6 +1887,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        oauthRetryAction,
        oauthProxyEnabled,
        oauthProxyInput,
@@ -13831,7 +14321,7 @@ index 2e23d90..f40770c 100644
        oauthProxyUsesAccountExit,
        oauthProxyExitLabel,
        oauthProxyDefaultAccountId,
-@@ -1992,12 +2036,20 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -1992,12 +2038,20 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
        open: openOauthBrowser,
      };
  
@@ -13854,7 +14344,7 @@ index 2e23d90..f40770c 100644
        } catch (error) {
          setAddStatus("error");
          setAddMessage(
-@@ -2231,6 +2283,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -2231,6 +2285,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
      handleOpenOauthUrl,
      handleOauthProxyToggle,
      handleOauthProxyInputChange,
@@ -13862,7 +14352,7 @@ index 2e23d90..f40770c 100644
      handleOauthProxyStart,
      handlePendingOAuthEmailInputChange,
      handleReleaseOauthPort,
-@@ -2277,6 +2330,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
+@@ -2277,6 +2332,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof
      oauthMethod,
      oauthProxyEnabled,
      oauthProxyInput,
