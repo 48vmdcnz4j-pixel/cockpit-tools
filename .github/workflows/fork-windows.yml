@@ -22,7 +22,13 @@ jobs:
     env:
       TARGET: x86_64-pc-windows-msvc
     steps:
+      # 本轮改动以补丁形式存放（patches/），编译前打上。
+      # Windows 默认会把换行转成 CRLF，补丁就对不上了，所以取代码前先关掉
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - name: Apply fork patch
+        shell: bash
+        run: git apply --whitespace=nowarn patches/fork-r2.patch
 
       - uses: actions/setup-node@v4
         with:
@@ -52,30 +58,22 @@ jobs:
           $release = "target/$env:TARGET/release"
           ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/cockpit-tools.exe","$release/cockpit-cli.exe"
 
-      # 真正装一遍再启动：能发现资源缺失、启动即崩溃、白屏这类只看编译结果发现不了的问题。
-      - name: Install and launch
+      # 真正装一遍再检查：能发现资源缺失、启动即崩溃、授权窗口白屏这类只看编译结果发现不了的问题。
+      - name: Install and verify
         shell: pwsh
         run: |
           $setup = Get-ChildItem "target/$env:TARGET/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
           $exe = Join-Path $env:LOCALAPPDATA 'Cockpit Tools/cockpit-tools.exe'
           if (!(Test-Path $exe)) { throw "Installed executable not found: $exe" }
-          $app = Start-Process $exe -PassThru
-          Start-Sleep -Seconds 30
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
-          [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          New-Item -ItemType Directory -Force smoke | Out-Null
-          $bitmap.Save("$PWD/smoke/launch.png")
-          if ($app.HasExited) { throw "App exited during startup with code $($app.ExitCode)" }
-          Stop-Process -Id $app.Id -Force
+          node scripts/fork/verify-windows.mjs $exe "$PWD/smoke"
+          if ($LASTEXITCODE -ne 0) { throw "Verification failed" }
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: smoke-screenshot
-          path: smoke/launch.png
+          path: smoke/*.png
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
@@ -84,3 +82,28 @@ jobs:
           name: cockpit-tools-windows-x64
           if-no-files-found: error
           path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+
+  # 共享号池的流程测试在 Windows 上也跑一遍：登录文件读写、端口监听与 Mac 的实现不同。
+  # 单独一个任务，和打包同时进行，互不等待。
+  shared-pool-tests:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      # 本轮改动以补丁形式存放（patches/），编译前打上。
+      # Windows 默认会把换行转成 CRLF，补丁就对不上了，所以取代码前先关掉
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Apply fork patch
+        shell: bash
+        run: git apply --whitespace=nowarn patches/fork-r2.patch
+      - name: Rust setup
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Test
+        shell: bash
+        run: |
+          # 编译时要求前端产物存在，测试用不到界面，放一个空页面即可
+          mkdir -p dist && echo '<!doctype html>' > dist/index.html
+          cd src-tauri && cargo test --lib -- codex_shared_pool codex_proxy_catalog codex_oauth
