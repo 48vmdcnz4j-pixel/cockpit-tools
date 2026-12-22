@@ -116,5 +116,5 @@ jobs:
           $manifest = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
           $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'link-arg=/MANIFEST:EMBED', '-C', "link-arg=$manifest") -join [char]0x1f
           Set-Location src-tauri
-          cargo test --lib -- codex_shared_pool codex_proxy_catalog codex_oauth
+          cargo test --lib -- codex_shared_pool codex_proxy_catalog codex_oauth codex_socks_dialer dial_retry direct_proxy_tests progress_tests
           exit $LASTEXITCODE
