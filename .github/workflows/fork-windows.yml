@@ -102,8 +102,15 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
       - name: Test
-        shell: bash
+        shell: pwsh
         run: |
           # 编译时要求前端产物存在，测试用不到界面，放一个空页面即可
-          mkdir -p dist && echo '<!doctype html>' > dist/index.html
-          cd src-tauri && cargo test --lib -- codex_shared_pool codex_proxy_catalog codex_oauth
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Set-Content dist/index.html '<!doctype html>'
+          # 正式程序由 Tauri 写入清单，声明使用新版系统控件；测试程序没有，会以 0xc0000139 启动失败。
+          # 参数里有空格，只能用这种以 0x1f 分隔的环境变量传
+          $manifest = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+          $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'link-arg=/MANIFEST:EMBED', '-C', "link-arg=$manifest") -join [char]0x1f
+          Set-Location src-tauri
+          cargo test --lib -- codex_shared_pool codex_proxy_catalog codex_oauth
+          exit $LASTEXITCODE
