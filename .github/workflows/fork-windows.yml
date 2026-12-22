@@ -10,6 +10,10 @@ on:
   push:
     branches:
       - feat/dubias-fingerprint
+    # 只有代码补丁或本文件变化才重新编译；调整实测脚本走 fork-verify.yml
+    paths:
+      - patches/**
+      - .github/workflows/fork-windows.yml
   workflow_dispatch:
 
 permissions:
@@ -66,7 +70,7 @@ jobs:
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
           $exe = Join-Path $env:LOCALAPPDATA 'Cockpit Tools/cockpit-tools.exe'
           if (!(Test-Path $exe)) { throw "Installed executable not found: $exe" }
-          node scripts/fork/verify-windows.mjs $exe "$PWD/smoke"
+          node .github/fork/verify-windows.mjs $exe "$PWD/smoke"
           if ($LASTEXITCODE -ne 0) { throw "Verification failed" }
 
       - uses: actions/upload-artifact@v4
