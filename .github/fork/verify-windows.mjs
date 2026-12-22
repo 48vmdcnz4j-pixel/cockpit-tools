@@ -2,7 +2,8 @@
  * 在真实的 Windows 上检查安装好的软件（由 fork-windows.yml 和 fork-verify.yml 调用）。
  *
  * 检查内容：
- * 1. 带代理的授权窗口能打开、页面确实经过代理、点关闭能关掉、关掉后能再开。
+ * 1. 带代理的授权窗口能打开、页面确实经过代理、点关闭能关掉、关掉后能再开；
+ *    HTTP 代理和带密码的 SOCKS5（不装内核）各测一遍。
  *    以前这里会白屏且关不掉，只有在真的 Windows 上才能重现。
  * 2. 共享号池能开始监听，外部请求能得到正确的拒绝。
  *
@@ -20,6 +21,7 @@ const [exe, shots] = process.argv.slice(2);
 const DEBUG_PORT = 9222;
 const PROXY_PORT = 18080;
 const POOL_PORT = 45455;
+const SOCKS_PORT = 18090;
 const AUTH_TITLE = /codex|oauth/i;
 
 /** 等待若干毫秒。 */
@@ -176,25 +178,39 @@ try {
 
   // ── 带代理的授权窗口 ──
   const before = windows(app.pid);
-  const login = await invoke('codex_oauth_login_start', {
-    proxyUrl: `http://127.0.0.1:${PROXY_PORT}`, reauthAccountId: null, proxyResource: null,
-  });
-  const authUrl = login.authUrl ?? login.auth_url;
-  for (const round of [1, 2]) {
-    visited.length = 0;
-    await invoke('codex_oauth_open_incognito_window', { authUrl });
-    const title = await until(`第 ${round} 次打开授权窗口`,
-      () => windows(app.pid).find((name) => !before.includes(name) && AUTH_TITLE.test(name)));
-    await until('授权页经过代理', () => visited.some((url) => url.startsWith('auth.openai.com')), 40);
-    await sleep(6000);
-    screenshot(`auth-window-${round}.png`);
-    // 主界面仍有响应，说明没有互相卡死
-    await evaluate('1 + 1');
-    windows(app.pid, title);
-    await until(`第 ${round} 次关闭授权窗口`, () => !windows(app.pid).includes(title), 10);
-    console.log(`第 ${round} 次：窗口「${title}」已打开、走了代理、已关闭`);
+  // 标题在加载过程中会变，所以每次都重新找
+  const authWindow = () => windows(app.pid).find((name) => !before.includes(name) && AUTH_TITLE.test(name));
+  const slowStats = path.join(shots, 'socks.json');
+  const slow = spawn('python', ['-I', path.join(import.meta.dirname, 'slow_socks5.py'), String(SOCKS_PORT), '100', '70', slowStats, 'demo:secret'], { stdio: 'ignore' });
+  /** SOCKS5 模拟代理收到过哪些目标。 */
+  const socksTargets = () => { try { return Object.keys(JSON.parse(fs.readFileSync(slowStats, 'utf8'))); } catch { return []; } };
+  const cases = [
+    { name: 'HTTP 代理', url: `http://127.0.0.1:${PROXY_PORT}`, seen: () => visited.some((url) => url.startsWith('auth.openai.com')) },
+    // 带密码的 SOCKS5，且没有安装代理内核；延迟和速度按普通收费代理模拟
+    { name: '带密码的 SOCKS5', url: `socks5://demo:secret@127.0.0.1:${SOCKS_PORT}`, seen: () => socksTargets().includes('auth.openai.com') },
+  ];
+  await sleep(1500);
+  await evaluate(`window.__TAURI_INTERNALS__.invoke('codex_oauth_login_start', { proxyUrl: 'socks5://demo:wrong@127.0.0.1:${SOCKS_PORT}', reauthAccountId: null, proxyResource: null })
+    .then(() => { throw new Error('密码错误却没有报错'); }, (error) => { if (!String(error).includes('PROXY_AUTH_FAILED')) throw new Error(String(error)); })`);
+  console.log('密码错误：当场报出');
+  for (const [index, item] of cases.entries()) {
+    const login = await invoke('codex_oauth_login_start', { proxyUrl: item.url, reauthAccountId: null, proxyResource: null });
+    for (const round of [1, 2]) {
+      const opened = Date.now();
+      await invoke('codex_oauth_open_incognito_window', { authUrl: login.authUrl });
+      await until(`${item.name} 第 ${round} 次打开授权窗口`, authWindow);
+      await until(`${item.name} 授权页经过代理`, item.seen, 40);
+      await until(`${item.name} 授权页加载完`, () => { const name = authWindow(); return name && !/加载|Loading/.test(name); }, 40);
+      console.log(`${item.name} 第 ${round} 次：${((Date.now() - opened) / 1000).toFixed(1)} 秒加载完`);
+      if (round === 1) screenshot(`auth-window-${index + 1}.png`);
+      // 主界面仍有响应，说明没有互相卡死
+      await evaluate('1 + 1');
+      windows(app.pid, authWindow());
+      await until(`${item.name} 第 ${round} 次关闭授权窗口`, () => !authWindow(), 10);
+    }
+    await invoke('codex_oauth_login_cancel', { loginId: login.loginId, source: 'ci' }).catch(() => {});
   }
-  await invoke('codex_oauth_login_cancel', { loginId: login.loginId ?? login.login_id, source: 'ci' }).catch(() => {});
+  slow.kill();
 
   // ── 共享号池 ──
   const host = await invoke('codex_shared_pool_save_settings', {
