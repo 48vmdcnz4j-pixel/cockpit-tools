@@ -5,7 +5,10 @@
  * 1. 带代理的授权窗口能打开、页面确实经过代理、点关闭能关掉、关掉后能再开；
  *    HTTP 代理和带密码的 SOCKS5（不装内核）各测一遍。
  *    以前这里会白屏且关不掉，只有在真的 Windows 上才能重现。
- * 2. 共享号池能开始监听，外部请求能得到正确的拒绝。
+ * 2. 同时打开多个登录窗口：先用软件自带的自检对本机假登录页开 3 个，检查上下两块都有内容、
+ *    缩放后不错位、登录状态互不相通、回调被拦下、关闭后能再打开；再用真实命令经带密码的
+ *    SOCKS5 开 3 个，检查每个窗口的浏览器都带着代理参数，资料不会出现在主界面能拿到的状态里。
+ * 3. 共享号池能开始监听，外部请求能得到正确的拒绝。
  *
  * 做法：用 WebView2 的调试端口连上主界面，直接调用界面按钮所调用的命令。
  * 用法：node verify-windows.mjs <软件路径> <截图目录>
@@ -15,6 +18,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 const [exe, shots] = process.argv.slice(2);
@@ -151,7 +155,42 @@ const askPool = () => new Promise((resolve, reject) => {
   }).on('error', reject);
 });
 
+/**
+ * 运行软件自带的登录窗口自检（`src-tauri/src/login_windows_smoke.rs`），不通过就抛错。
+ *
+ * 它有自己的隔离目录和程序标识，不读写真实数据；三个窗口都开着时会写一个标记文件，趁这时截图。
+ */
+async function verifyLoginWindows() {
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'login-smoke-'));
+  // 自检只认放了这个标记的空目录，防止误写到别的地方
+  fs.writeFileSync(path.join(directory, 'frontend-smoke.allowed'), 'cockpit-frontend-smoke-v1');
+  const child = spawn(exe, ['--login-windows-smoke-test', directory], {
+    env: { ...process.env, COCKPIT_LOGIN_SMOKE_SCREENSHOT: '1' }, stdio: 'ignore',
+  });
+  let code = null;
+  child.on('exit', (value) => { code = value ?? -1; });
+  /** 读自检写下的结果；还没写出来或正写到一半时为空。 */
+  const evidence = () => { try { return JSON.parse(fs.readFileSync(path.join(directory, 'login-windows-evidence.json'), 'utf8')); } catch { return null; } };
+  try {
+    await until('登录窗口自检打开 3 个窗口', () => code !== null || fs.existsSync(path.join(directory, 'screenshot-now')), 120);
+    if (code === null) screenshot('login-windows.png');
+    await until('登录窗口自检结束', () => code !== null, 180);
+  } finally {
+    child.kill();
+    console.log('登录窗口自检：', JSON.stringify(evidence(), null, 1));
+  }
+  if (code !== 0 || evidence()?.status !== 'Passed') throw new Error(`登录窗口自检没有通过，退出码 ${code}`);
+}
+
+/** 正在运行的网页控件浏览器进程的启动参数；`--type=` 的是它们的子进程，不算。 */
+const browserCommandLines = () => JSON.parse(powershell(`@(Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
+  Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | ForEach-Object CommandLine) | ConvertTo-Json -AsArray -Compress`).trim() || '[]');
+
+/** 登录窗口的浏览器进程；它们的资料目录都在这个文件夹下。 */
+const loginBrowsers = () => browserCommandLines().filter((line) => line.includes('oauth-proxy-webview'));
+
 fs.mkdirSync(shots, { recursive: true });
+await verifyLoginWindows();
 const visited = [];
 const proxy = await startProxy(visited);
 // 软件自己也会传浏览器参数，环境变量在某些 WebView2 版本里会被忽略，所以同时写进策略
@@ -210,6 +249,42 @@ try {
     }
     await invoke('codex_oauth_login_cancel', { loginId: login.loginId, source: 'ci' }).catch(() => {});
   }
+
+  // ── 同时打开 3 个内置登录窗口，共用一个带密码的 SOCKS5 ──
+  const socks = cases[1].url;
+  // 前面单个窗口的浏览器要几秒才退干净，不等的话后面会数多
+  await until('之前的授权窗口浏览器退出', () => loginBrowsers().length === 0, 40);
+  await invoke('codex_login_windows_open', {
+    proxySourceName: 'CI',
+    items: [1, 2, 3].map((index) => ({
+      clientId: String(index), proxy: { kind: 'url', url: socks }, saveAsPending: false,
+      info: { account: `ci${index}@example.test`, password: 'ci-password', twoFactorSecret: 'JBSWY3DPEHPK3PXP' },
+    })),
+  });
+  const sessions = await until('3 个登录窗口都在等待登录', async () => {
+    const list = await invoke('codex_login_windows_list');
+    if (list.some((session) => session.status === 'failed')) throw new Error(`登录窗口打开失败：${JSON.stringify(list)}`);
+    return list.filter((session) => session.status === 'waiting').length === 3 && list;
+  }, 90);
+  const exposed = JSON.stringify(sessions);
+  if (/ci-password|JBSWY3DP|demo|secret/.test(exposed)) throw new Error(`主界面能拿到的状态里有资料：${exposed}`);
+  await until('3 个登录窗口都显示出来', () => windows(app.pid).filter((name) => /^Codex OAuth \d/.test(name)).length === 3, 20);
+  // 每个窗口一个独立的浏览器进程，各有各的资料目录，都带着代理参数
+  const browsers = loginBrowsers();
+  const proxied = browsers.filter((line) => /--proxy-server=http:\/\/127\.0\.0\.1:\d+/.test(line));
+  if (browsers.length !== 3 || proxied.length !== 3) {
+    throw new Error(`登录窗口的浏览器应有 3 个且都带代理，实际 ${browsers.length} 个，带代理的 ${proxied.length} 个`);
+  }
+  await sleep(4000);
+  screenshot('login-windows-proxied.png');
+  // 主界面不能冒充资料栏
+  await evaluate(`window.__TAURI_INTERNALS__.invoke('codex_login_bar_state')
+    .then(() => { throw new Error('主界面拿到了登录资料'); }, (error) => { if (!String(error).includes('COMMAND_NOT_ALLOWED')) throw new Error(String(error)); })`);
+  await invoke('codex_login_windows_cancel_all');
+  await until('取消后登录窗口全部关闭', () => !windows(app.pid).some((name) => /^Codex OAuth \d/.test(name)), 20);
+  await until('登录窗口的浏览器进程全部退出', () => loginBrowsers().length === 0, 40);
+  await evaluate('1 + 1');
+  console.log('3 个登录窗口：同时打开、都经过代理、能一起关闭');
   slow.kill();
 
   // ── 共享号池 ──
