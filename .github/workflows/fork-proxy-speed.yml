@@ -1,0 +1,51 @@
+# 测量慢代理下授权页的加载速度（模拟代理，不含任何真实代理信息）。
+#
+# 和编译分开，是因为编译一次要半个多小时，而调整实测脚本不需要重新编译。
+# 触发：修改本文件或实测脚本。要测哪次编译的包，改下面的 BUILD_RUN。
+name: Fork proxy speed
+
+on:
+  push:
+    branches:
+      - feat/dubias-fingerprint
+    paths:
+      - .github/workflows/fork-proxy-speed.yml
+      - .github/fork/measure-proxy-window.mjs
+      - .github/fork/slow_socks5.py
+
+permissions:
+  contents: read
+  # 读取其他运行的产物需要
+  actions: read
+
+env:
+  BUILD_RUN: "50997127296"
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cockpit-tools-windows-x64
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+          path: package
+      - name: Install and measure
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem package/*-setup.exe | Select-Object -First 1
+          Get-FileHash $setup.FullName | Format-List
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Cockpit Tools/cockpit-tools.exe'
+          if (!(Test-Path $exe)) { throw "Installed executable not found: $exe" }
+          node .github/fork/measure-proxy-window.mjs $exe "$PWD/smoke"
+          if ($LASTEXITCODE -ne 0) { throw "Verification failed" }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-screenshot
+          path: smoke/*
+          if-no-files-found: ignore

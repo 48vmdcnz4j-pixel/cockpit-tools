@@ -10,7 +10,7 @@ on:
       - feat/dubias-fingerprint
     paths:
       - .github/workflows/fork-verify.yml
-      - .github/fork/**
+      - .github/fork/verify-windows.mjs
 
 permissions:
   contents: read
