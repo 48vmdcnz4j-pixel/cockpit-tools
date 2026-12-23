@@ -201,10 +201,6 @@ const browserCommandLines = () => JSON.parse(powershell(`@(Get-CimInstance Win32
 const loginBrowsers = () => browserCommandLines().filter((line) => line.includes('oauth-proxy-webview'));
 
 fs.mkdirSync(shots, { recursive: true });
-// 只在这次排查里用：现成的安装包还没有这个参数，用策略加上，看能不能挡住回调请求
-powershell(`$k = 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments'
-  New-Item -Path $k -Force | Out-Null
-  Set-ItemProperty -Path $k -Name '${path.basename(exe)}' -Value '--host-resolver-rules="MAP localhost ~NOTFOUND"'`);
 let failure = null;
 await verifyLoginWindows().catch((error) => { failure = error; console.error(error); });
 const visited = [];
