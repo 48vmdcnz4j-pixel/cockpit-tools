@@ -3057,10 +3057,10 @@ index 79f9065..a317072 100644
                  modules::antigravity_composer_status::stop_all();
 diff --git a/src-tauri/src/login_windows_smoke.rs b/src-tauri/src/login_windows_smoke.rs
 new file mode 100644
-index 0000000..c046535
+index 0000000..d2d07bc
 --- /dev/null
 +++ b/src-tauri/src/login_windows_smoke.rs
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,581 @@
 +//! 登录窗口的自检：用真正要发布的程序，对本机假登录页同时打开 3 个登录窗口。
 +//!
 +//! 为什么需要：上下两块网页的摆放、登录状态隔离、跳转拦截都由系统的网页控件决定，单元测试测不到，
@@ -3624,6 +3624,8 @@ index 0000000..c046535
 +                    smoke.checks.push(json!({ "name": "failure", "ok": false, "detail": error }));
 +                }
 +                smoke.save(if result.is_ok() { "Passed" } else { "Failed" });
++                // 没过时窗口可能还开着，和正式软件一样先关掉再退出
++                smoke.manager.shutdown(|| {});
 +                passed.store(result.is_ok(), Ordering::SeqCst);
 +                handle.exit(if result.is_ok() { 0 } else { 2 });
 +            });
@@ -16814,10 +16816,10 @@ index 0000000..45cc474
 +}
 diff --git a/src-tauri/src/modules/codex_login_windows_view.rs b/src-tauri/src/modules/codex_login_windows_view.rs
 new file mode 100644
-index 0000000..2e57952
+index 0000000..4df7c1b
 --- /dev/null
 +++ b/src-tauri/src/modules/codex_login_windows_view.rs
-@@ -0,0 +1,664 @@
+@@ -0,0 +1,684 @@
 +//! 登录窗口本身：一个窗口里上下两块，上面是软件自己的资料栏，下面是登录网页。
 +//!
 +//! 输入：`codex_login_windows` 给的网页地址、代理和回调；输出：真正的系统窗口。
@@ -16853,6 +16855,7 @@ index 0000000..2e57952
 +use std::{
 +    cell::RefCell,
 +    collections::{BTreeSet, HashMap},
++    mem::ManuallyDrop,
 +    path::PathBuf,
 +    rc::Rc,
 +    sync::{Arc, Mutex, MutexGuard},
@@ -16874,6 +16877,14 @@ index 0000000..2e57952
 +/// 错开几个之后从头再来，免得越开越靠边
 +const CASCADE_COUNT: usize = 5;
 +const OPEN_FAILED: &str = "LOGIN_WINDOW_OPEN_FAILED";
++/// 让登录网页的浏览器找不到 `localhost`，登录完成时跳转的回调地址就永远连不上。
++///
++/// 光靠跳转时取消不够：WebView2 通知软件“要跳转了”的同时已经把请求发出去，取消只是不显示结果。实测本机
++/// 1455 端口会收到带授权码的请求，那里可能正开着官方 Codex 的登录，会被这条不相干的回调打断。
++/// 通知照样会来，软件从里面取授权码，不受影响。代理地址用的是 `127.0.0.1`，也不受影响。
++/// 只用于这种窗口；单个登录窗口靠 1455 端口接收回调，不能加。
++#[cfg(any(windows, test))]
++const NO_LOCALHOST: &str = r#"--host-resolver-rules="MAP localhost ~NOTFOUND""#;
 +
 +/// 一个正开着的登录窗口。
 +#[derive(Clone)]
@@ -16910,7 +16921,11 @@ index 0000000..2e57952
 +
 +thread_local! {
 +    /// 会话编号 → 登录网页。网页控件只能在主线程使用，所以不能和窗口放在一张表里。
-+    static PAGES: RefCell<HashMap<String, Rc<Page>>> = RefCell::new(HashMap::new());
++    ///
++    /// `ManuallyDrop`：主线程结束时不自动释放还开着的网页。那时窗口系统的线程数据可能已经先拆掉了，
++    /// Windows 上再去关网页会让整个进程以崩溃收场。正常退出会先逐个关掉；万一有漏的，浏览器进程会随
++    /// 软件一起结束，留下的资料目录下次启动时清理。
++    static PAGES: ManuallyDrop<RefCell<HashMap<String, Rc<Page>>>> = ManuallyDrop::new(RefCell::new(HashMap::new()));
 +}
 +
 +/// 取某个会话的登录网页。先取出来再操作：操作网页时系统可能又触发窗口事件，那时不能还借着表。
@@ -17244,7 +17259,7 @@ index 0000000..2e57952
 +        #[cfg(windows)]
 +        let builder = {
 +            use wry::WebViewBuilderExtWindows;
-+            builder.with_additional_browser_args(codex_oauth::webview_arguments(proxy.as_ref())?)
++            builder.with_additional_browser_args(format!("{} {NO_LOCALHOST}", codex_oauth::webview_arguments(proxy.as_ref())?))
 +        };
 +        #[cfg(not(windows))]
 +        if proxy.is_some() {
@@ -17434,6 +17449,13 @@ index 0000000..2e57952
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    /// 屏蔽的必须正是回调地址的主机名；写成别的，请求就又会发出去。
++    #[test]
++    fn the_callback_host_is_unreachable_for_login_pages() {
++        let callback = Url::parse(crate::modules::codex_login_windows::CALLBACK_URL).unwrap();
++        assert!(NO_LOCALHOST.contains(&format!("MAP {} ~NOTFOUND", callback.host_str().unwrap())));
++    }
 +
 +    /// 各种缩放比例下，两块正好铺满窗口：中间不露缝、不重叠，也不超出窗口。
 +    #[test]
