@@ -9,6 +9,9 @@
  *    缩放后不错位、登录状态互不相通、回调被拦下、关闭后能再打开；再用真实命令经带密码的
  *    SOCKS5 开 3 个，检查每个窗口的浏览器都带着代理参数，资料不会出现在主界面能拿到的状态里。
  * 3. 共享号池能开始监听，外部请求能得到正确的拒绝。
+ * 4. 开着登录窗口退出软件：正常退出不崩溃，没登录完的存成待授权账号，浏览器进程不残留。
+ *
+ * 前面没过也会接着做后面的，最后一起报：编译一次要四十分钟，一次多看到几个问题才划算。
  *
  * 做法：用 WebView2 的调试端口连上主界面，直接调用界面按钮所调用的命令。
  * 用法：node verify-windows.mjs <软件路径> <截图目录>
@@ -20,6 +23,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const [exe, shots] = process.argv.slice(2);
 const DEBUG_PORT = 9222;
@@ -156,17 +160,42 @@ const askPool = () => new Promise((resolve, reject) => {
 });
 
 /**
+ * 占住登录回调用的 1455 端口，记下收到的内容。回调要在软件里拦下，授权码不能真的发出去。
+ *
+ * 浏览器收到跳转时可能先把连接建好、等确认后才发请求，被拦下后就是一个空连接，里面没有授权码，不算没拦住。
+ */
+async function watchCallback() {
+  const received = { connections: 0, data: [] };
+  const servers = [];
+  // localhost 可能先解析成 IPv6
+  for (const host of ['127.0.0.1', '::1']) {
+    const server = net.createServer((socket) => {
+      received.connections += 1;
+      socket.on('data', (chunk) => { received.data.push(chunk.toString('latin1').split('\r\n')[0].slice(0, 80)); });
+      socket.on('error', () => {});
+    });
+    await new Promise((resolve) => { server.once('error', resolve); server.listen(1455, host, resolve); });
+    servers.push(server);
+  }
+  return { received, stop: () => servers.forEach((server) => server.close()) };
+}
+
+/**
  * 运行软件自带的登录窗口自检（`src-tauri/src/login_windows_smoke.rs`），不通过就抛错。
  *
  * 它有自己的隔离目录和程序标识，不读写真实数据；三个窗口都开着时会写一个标记文件，趁这时截图。
  */
-async function verifyLoginWindows() {
+async function verifyLoginWindows(hold = true) {
+  const callback = hold ? await watchCallback() : { received: { connections: 0, data: [] }, stop: () => {} };
   const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'login-smoke-'));
   // 自检只认放了这个标记的空目录，防止误写到别的地方
   fs.writeFileSync(path.join(directory, 'frontend-smoke.allowed'), 'cockpit-frontend-smoke-v1');
   const child = spawn(exe, ['--login-windows-smoke-test', directory], {
-    env: { ...process.env, COCKPIT_LOGIN_SMOKE_SCREENSHOT: '1' }, stdio: 'ignore',
+    env: { ...process.env, COCKPIT_LOGIN_SMOKE_SCREENSHOT: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // 崩溃原因只会写在这里
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
   let code = null;
   child.on('exit', (value) => { code = value ?? -1; });
   /** 读自检写下的结果；还没写出来或正写到一半时为空。 */
@@ -177,8 +206,13 @@ async function verifyLoginWindows() {
     await until('登录窗口自检结束', () => code !== null, 180);
   } finally {
     child.kill();
+    await sleep(1500);
+    callback.stop();
     console.log('登录窗口自检：', JSON.stringify(evidence(), null, 1));
+    console.log(`登录窗口自检的输出（退出码 ${code}）：`, output.slice(-3000));
+    console.log('1455 端口收到：', JSON.stringify(callback.received));
   }
+  if (callback.received.data.length) throw new Error('登录网页真的访问了回调地址，没有拦住');
   if (code !== 0 || evidence()?.status !== 'Passed') throw new Error(`登录窗口自检没有通过，退出码 ${code}`);
 }
 
@@ -190,7 +224,11 @@ const browserCommandLines = () => JSON.parse(powershell(`@(Get-CimInstance Win32
 const loginBrowsers = () => browserCommandLines().filter((line) => line.includes('oauth-proxy-webview'));
 
 fs.mkdirSync(shots, { recursive: true });
-await verifyLoginWindows();
+let failure = null;
+console.log('===== 重现崩溃');
+await verifyLoginWindows(false).catch((error) => console.log(String(error)));
+console.log('===== 正式检查');
+await verifyLoginWindows().catch((error) => { failure = error; console.error(error); });
 const visited = [];
 const proxy = await startProxy(visited);
 // 软件自己也会传浏览器参数，环境变量在某些 WebView2 版本里会被忽略，所以同时写进策略
@@ -201,7 +239,9 @@ const app = spawn(exe, [], {
   env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
   stdio: 'ignore',
 });
-let failure = null;
+/** 软件的退出码；还在运行时为空。 */
+let appCode = null;
+app.on('exit', (value) => { appCode = value ?? -1; });
 try {
   const evaluate = await connect();
   /** 调用后端命令，和界面按钮走的是同一条路。 */
@@ -285,7 +325,6 @@ try {
   await until('登录窗口的浏览器进程全部退出', () => loginBrowsers().length === 0, 40);
   await evaluate('1 + 1');
   console.log('3 个登录窗口：同时打开、都经过代理、能一起关闭');
-  slow.kill();
 
   // ── 共享号池 ──
   const host = await invoke('codex_shared_pool_save_settings', {
@@ -303,8 +342,30 @@ try {
   screenshot('shared-pool.png');
   await invoke('codex_shared_pool_save_settings', { input: { enabled: false, port: POOL_PORT, name: 'CI', extraAddresses: [] } });
   console.log('共享号池：监听正常，未授权请求被拒绝');
+
+  // ── 开着登录窗口退出软件 ──
+  await invoke('codex_login_windows_open', {
+    proxySourceName: 'CI',
+    items: [1, 2].map((index) => ({
+      clientId: `exit${index}`, proxy: { kind: 'url', url: socks }, saveAsPending: true,
+      info: { account: `exit${index}@example.test`, password: 'ci-password' },
+    })),
+  });
+  await until('退出前 2 个登录窗口都在等待登录', async () => (await invoke('codex_login_windows_list'))
+    .filter((session) => session.status === 'waiting').length === 2, 60);
+  // 退出后收不到答复，不等结果
+  evaluate(`void window.__TAURI_INTERNALS__.invoke('handle_window_close', { action: 'quit', remember: false })`).catch(() => {});
+  await until('软件退出', () => appCode !== null, 45);
+  await until('退出后登录窗口的浏览器进程全部结束', () => loginBrowsers().length === 0, 40);
+  slow.kill();
+  const accounts = new DatabaseSync(path.join(os.homedir(), '.antigravity_cockpit', 'codex_accounts.sqlite'), { readOnly: true });
+  const kept = accounts.prepare("SELECT count(*) AS count FROM summaries WHERE email LIKE 'exit%@example.test'").get().count;
+  accounts.close();
+  console.log(`开着登录窗口退出：退出码 ${appCode}，存成待授权账号 ${kept} 个`);
+  if (appCode !== 0 || kept !== 2) throw new Error(`开着登录窗口退出不正常：退出码 ${appCode}，存下 ${kept} 个`);
 } catch (error) {
-  failure = error;
+  failure ??= error;
+  console.error(error);
   screenshot('failure.png');
   await diagnose().catch((detail) => console.log('诊断失败：', detail));
   console.log('当前窗口：', windows(app.pid), '代理收到：', visited.slice(0, 10));
