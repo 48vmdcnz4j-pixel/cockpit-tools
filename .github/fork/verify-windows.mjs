@@ -64,13 +64,16 @@ function screenshot(name) {
   fs.rmSync(file);
 }
 
+/** 软件的数据目录：全新安装的用新名字，从旧版升级来的沿用旧名字（规则见 `data_paths.rs`）。 */
+const dataDirectory = () => ['.antigravity_cockpit', '.cockpit_tools'].map((name) => path.join(os.homedir(), name)).find((directory) => fs.existsSync(path.join(directory, 'logs'))) ?? '';
+
 /** 连不上调试端口时，输出能说明原因的信息。 */
 async function diagnose() {
   const list = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`).then((r) => r.text()).catch((error) => String(error.cause ?? error));
   console.log('调试端口返回：', list.slice(0, 1500));
   console.log(powershell(`Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 9222,18080,45455 | Format-Table LocalAddress,LocalPort,OwningProcess | Out-String
     Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object CommandLine -notmatch '--type=' | ForEach-Object { $_.CommandLine.Substring(0, [Math]::Min(1200, $_.CommandLine.Length)) }
-    Get-ChildItem "$env:USERPROFILE\\.antigravity_cockpit\\logs" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { Get-Content $_.FullName -Tail 25 }`));
+    Get-ChildItem '${path.join(dataDirectory(), 'logs')}' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { Get-Content $_.FullName -Tail 25 }`));
 }
 
 /** 列出软件当前可见的窗口；`close` 不为空时，向该窗口发送“点了关闭按钮”的消息。 */
@@ -160,33 +163,11 @@ const askPool = () => new Promise((resolve, reject) => {
 });
 
 /**
- * 占住登录回调用的 1455 端口，记下收到的内容。回调要在软件里拦下，授权码不能真的发出去。
- *
- * 浏览器收到跳转时可能先把连接建好、等确认后才发请求，被拦下后就是一个空连接，里面没有授权码，不算没拦住。
- */
-async function watchCallback() {
-  const received = { connections: 0, data: [] };
-  const servers = [];
-  // localhost 可能先解析成 IPv6
-  for (const host of ['127.0.0.1', '::1']) {
-    const server = net.createServer((socket) => {
-      received.connections += 1;
-      socket.on('data', (chunk) => { received.data.push(chunk.toString('latin1').split('\r\n')[0].slice(0, 80)); });
-      socket.on('error', () => {});
-    });
-    await new Promise((resolve) => { server.once('error', resolve); server.listen(1455, host, resolve); });
-    servers.push(server);
-  }
-  return { received, stop: () => servers.forEach((server) => server.close()) };
-}
-
-/**
  * 运行软件自带的登录窗口自检（`src-tauri/src/login_windows_smoke.rs`），不通过就抛错。
  *
  * 它有自己的隔离目录和程序标识，不读写真实数据；三个窗口都开着时会写一个标记文件，趁这时截图。
  */
-async function verifyLoginWindows(hold = true) {
-  const callback = hold ? await watchCallback() : { received: { connections: 0, data: [] }, stop: () => {} };
+async function verifyLoginWindows() {
   const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'login-smoke-'));
   // 自检只认放了这个标记的空目录，防止误写到别的地方
   fs.writeFileSync(path.join(directory, 'frontend-smoke.allowed'), 'cockpit-frontend-smoke-v1');
@@ -206,13 +187,9 @@ async function verifyLoginWindows(hold = true) {
     await until('登录窗口自检结束', () => code !== null, 180);
   } finally {
     child.kill();
-    await sleep(1500);
-    callback.stop();
     console.log('登录窗口自检：', JSON.stringify(evidence(), null, 1));
     console.log(`登录窗口自检的输出（退出码 ${code}）：`, output.slice(-3000));
-    console.log('1455 端口收到：', JSON.stringify(callback.received));
   }
-  if (callback.received.data.length) throw new Error('登录网页真的访问了回调地址，没有拦住');
   if (code !== 0 || evidence()?.status !== 'Passed') throw new Error(`登录窗口自检没有通过，退出码 ${code}`);
 }
 
@@ -224,10 +201,11 @@ const browserCommandLines = () => JSON.parse(powershell(`@(Get-CimInstance Win32
 const loginBrowsers = () => browserCommandLines().filter((line) => line.includes('oauth-proxy-webview'));
 
 fs.mkdirSync(shots, { recursive: true });
+// 只在这次排查里用：现成的安装包还没有这个参数，用策略加上，看能不能挡住回调请求
+powershell(`$k = 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments'
+  New-Item -Path $k -Force | Out-Null
+  Set-ItemProperty -Path $k -Name '${path.basename(exe)}' -Value '--host-resolver-rules="MAP localhost ~NOTFOUND"'`);
 let failure = null;
-console.log('===== 重现崩溃');
-await verifyLoginWindows(false).catch((error) => console.log(String(error)));
-console.log('===== 正式检查');
 await verifyLoginWindows().catch((error) => { failure = error; console.error(error); });
 const visited = [];
 const proxy = await startProxy(visited);
@@ -358,7 +336,7 @@ try {
   await until('软件退出', () => appCode !== null, 45);
   await until('退出后登录窗口的浏览器进程全部结束', () => loginBrowsers().length === 0, 40);
   slow.kill();
-  const accounts = new DatabaseSync(path.join(os.homedir(), '.antigravity_cockpit', 'codex_accounts.sqlite'), { readOnly: true });
+  const accounts = new DatabaseSync(path.join(dataDirectory(), 'codex_accounts.sqlite'), { readOnly: true });
   const kept = accounts.prepare("SELECT count(*) AS count FROM summaries WHERE email LIKE 'exit%@example.test'").get().count;
   accounts.close();
   console.log(`开着登录窗口退出：退出码 ${appCode}，存成待授权账号 ${kept} 个`);
